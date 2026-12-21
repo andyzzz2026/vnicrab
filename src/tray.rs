@@ -1,5 +1,5 @@
 use crate::config::InputMode;
-use crate::icons::{ICON_SIZE, render_badge_rgba};
+use crate::icons::{APP_ICON_SIZE, ICON_SIZE, app_icon_rgba, render_badge_rgba};
 use crate::state::AppEvent;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -104,6 +104,7 @@ pub struct TrayController {
     hwnd: HWND,
     icon_vn: HICON,
     icon_en: HICON,
+    icon_app: HICON,
 }
 
 impl TrayController {
@@ -115,18 +116,27 @@ impl TrayController {
                 unsafe { DestroyIcon(icon_vn) };
                 "Không tạo được icon E".to_string()
             })?;
+        let icon_app = create_hicon_from_rgba(app_icon_rgba(), APP_ICON_SIZE, APP_ICON_SIZE)
+            .ok_or_else(|| {
+                unsafe {
+                    DestroyIcon(icon_vn);
+                    DestroyIcon(icon_en);
+                }
+                "Không tạo được icon ứng dụng".to_string()
+            })?;
 
         let ctrl = Self {
             hwnd,
             icon_vn,
             icon_en,
+            icon_app,
         };
         ctrl.add_or_modify(NIM_ADD, enabled, mode);
         Ok(ctrl)
     }
 
-    pub fn icon_vn(&self) -> HICON {
-        self.icon_vn
+    pub fn icon_app(&self) -> HICON {
+        self.icon_app
     }
 
     pub fn sync(&self, enabled: bool, mode: InputMode) {
@@ -240,6 +250,9 @@ impl Drop for TrayController {
             }
             if !self.icon_en.is_null() {
                 DestroyIcon(self.icon_en);
+            }
+            if !self.icon_app.is_null() {
+                DestroyIcon(self.icon_app);
             }
         }
     }

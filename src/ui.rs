@@ -46,8 +46,6 @@ const ACCENT_CYAN: [u8; 3] = [0x22, 0xB8, 0xE6];
 const ACCENT_CYAN_SOFT: [u8; 4] = [0x22, 0xB8, 0xE6, 115]; // ~0.45 alpha
 const BG_BADGE_CYAN: [u8; 3] = [0x16, 0x30, 0x3D];
 const TEXT_BADGE_CYAN: u32 = rgb(0x38, 0xBD, 0xF8);
-const BG_LOGO_TOP: [u8; 3] = [0xDC, 0x26, 0x26];
-const BG_LOGO_BOT: [u8; 3] = [0xE1, 0x1D, 0x48];
 const BG_TOGGLER_OFF: [u8; 3] = [0x33, 0x3C, 0x4D];
 const COLOR_WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 const TEXT_WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
@@ -381,7 +379,7 @@ pub fn show_settings_window() {
     let Some((icon, need_register)) = with_controller(|ctrl| {
         let need = !ctrl.class_registered;
         ctrl.class_registered = true;
-        (ctrl.tray.icon_vn(), need)
+        (ctrl.tray.icon_app(), need)
     }) else {
         return;
     };
@@ -654,12 +652,12 @@ impl UiController {
                 // 1. Nền cửa sổ chính
                 canvas.clear(BG_WINDOW);
 
-                // 2. Header: Logo V gradient đỏ + Badge Unicode
-                canvas.fill_rounded_rect_gradient(
+                // 2. Header: App icon pixel-art (có nền) + Badge Unicode
+                canvas.blit_rgba_nearest(
                     layout.logo,
-                    10.0 * scale,
-                    BG_LOGO_TOP,
-                    BG_LOGO_BOT,
+                    crate::icons::app_icon_rgba(),
+                    crate::icons::APP_ICON_SIZE as usize,
+                    crate::icons::APP_ICON_SIZE as usize,
                 );
                 canvas.draw_rounded_box(
                     layout.badge,
@@ -745,14 +743,6 @@ impl UiController {
                 // 8. Vẽ toàn bộ chữ bằng GDI ClearType Segoe UI
                 SetBkMode(mem_dc, TRANSPARENT as i32);
                 if let Some(ref fonts) = self.fonts {
-                    draw_text(
-                        mem_dc,
-                        fonts.logo,
-                        TEXT_WHITE,
-                        "V",
-                        layout.logo,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
                     draw_text(
                         mem_dc,
                         fonts.title,
@@ -939,6 +929,34 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    fn blit_rgba_nearest(&mut self, rect: RectF, src: &[u8], src_w: usize, src_h: usize) {
+        if src.len() < src_w * src_h * 4 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let x0 = (rect.x.floor() as i32).max(0) as usize;
+        let y0 = (rect.y.floor() as i32).max(0) as usize;
+        let x1 = ((rect.x + rect.w).ceil() as i32).min(self.w as i32) as usize;
+        let y1 = ((rect.y + rect.h).ceil() as i32).min(self.h as i32) as usize;
+
+        for y in y0..y1 {
+            let sy = ((((y as f32 + 0.5) - rect.y) / rect.h) * src_h as f32) as usize;
+            let sy = sy.min(src_h - 1);
+            for x in x0..x1 {
+                let sx = ((((x as f32 + 0.5) - rect.x) / rect.w) * src_w as f32) as usize;
+                let sx = sx.min(src_w - 1);
+                let s_idx = (sy * src_w + sx) * 4;
+                self.blend_px(
+                    x,
+                    y,
+                    src[s_idx],
+                    src[s_idx + 1],
+                    src[s_idx + 2],
+                    src[s_idx + 3] as f32 / 255.0,
+                );
+            }
+        }
+    }
+
     fn draw_rounded_box(
         &mut self,
         rect: RectF,
@@ -976,43 +994,6 @@ impl<'a> Canvas<'a> {
                     if ring > 0.0 {
                         self.blend_px(x, y, bc[0], bc[1], bc[2], ring);
                     }
-                }
-            }
-        }
-    }
-
-    fn fill_rounded_rect_gradient(
-        &mut self,
-        rect: RectF,
-        radius: f32,
-        top: [u8; 3],
-        bot: [u8; 3],
-    ) {
-        let x0 = (rect.x.floor() as i32 - 1).max(0) as usize;
-        let y0 = (rect.y.floor() as i32 - 1).max(0) as usize;
-        let x1 = ((rect.x + rect.w).ceil() as i32 + 1).min(self.w as i32) as usize;
-        let y1 = ((rect.y + rect.h).ceil() as i32 + 1).min(self.h as i32) as usize;
-
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
-        let hx = rect.w * 0.5;
-        let hy = rect.h * 0.5;
-        let r = radius.min(hx).min(hy);
-
-        for y in y0..y1 {
-            let py = y as f32 + 0.5;
-            let ty = ((py - rect.y) / rect.h).clamp(0.0, 1.0);
-            for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let dist = sd_rounded_box(px - cx, py - cy, hx, hy, r);
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    let tx = ((px - rect.x) / rect.w).clamp(0.0, 1.0);
-                    let t = (tx + ty) * 0.5;
-                    let cr = (top[0] as f32 + (bot[0] as f32 - top[0] as f32) * t) as u8;
-                    let cg = (top[1] as f32 + (bot[1] as f32 - top[1] as f32) * t) as u8;
-                    let cb = (top[2] as f32 + (bot[2] as f32 - top[2] as f32) * t) as u8;
-                    self.blend_px(x, y, cr, cg, cb, cov);
                 }
             }
         }
