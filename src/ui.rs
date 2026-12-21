@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -23,14 +24,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    GetClientRect, GetSystemMetrics, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, LoadCursorW,
-    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON,
-    WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    GetClientRect, GetSystemMetrics, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, KillTimer,
+    LoadCursorW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const ANIM_TIMER_ID: usize = 1;
+const ANIM_INTERVAL_MS: u32 = 10;
+const TOGGLE_ANIM_DURATION: Duration = Duration::from_millis(180);
 
 pub const WINDOW_TITLE: &str = "VN IME";
 const SETTINGS_CLASS_NAME: &str = "VniCrabSettingsWindowClass";
@@ -48,12 +53,90 @@ const BG_BADGE_CYAN: [u8; 3] = [0x16, 0x30, 0x3D];
 const TEXT_BADGE_CYAN: u32 = rgb(0x38, 0xBD, 0xF8);
 const BG_TOGGLER_OFF: [u8; 3] = [0x33, 0x3C, 0x4D];
 const COLOR_WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
-const TEXT_WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
+const COLOR_TEXT_SECONDARY: [u8; 3] = [0xCB, 0xD5, 0xE1];
 const TEXT_PRIMARY: u32 = rgb(0xF1, 0xF5, 0xF9);
-const TEXT_SECONDARY: u32 = rgb(0xCB, 0xD5, 0xE1);
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+const fn rgb_from(c: [u8; 3]) -> u32 {
+    rgb(c[0], c[1], c[2])
+}
+
+fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
+}
+
+#[derive(Clone, Copy)]
+struct ToggleAnim {
+    current: f32,
+    from: f32,
+    target: f32,
+    start: Option<Instant>,
+}
+
+impl ToggleAnim {
+    fn new(on: bool) -> Self {
+        let v = if on { 1.0 } else { 0.0 };
+        Self {
+            current: v,
+            from: v,
+            target: v,
+            start: None,
+        }
+    }
+
+    fn set_target(&mut self, on: bool, animate: bool) -> bool {
+        let next = if on { 1.0 } else { 0.0 };
+        if !animate {
+            self.current = next;
+            self.from = next;
+            self.target = next;
+            self.start = None;
+            return false;
+        }
+        if (self.target - next).abs() < f32::EPSILON && self.start.is_some() {
+            return true;
+        }
+        if (self.current - next).abs() < f32::EPSILON {
+            self.from = next;
+            self.target = next;
+            self.start = None;
+            return false;
+        }
+        self.from = self.current;
+        self.target = next;
+        self.start = Some(Instant::now());
+        true
+    }
+
+    /// Cập nhật tiến độ tại thời điểm `now`. Trả về `true` nếu animation vẫn đang chạy.
+    fn step(&mut self, now: Instant) -> bool {
+        let Some(start) = self.start else {
+            return false;
+        };
+        let raw = (now.saturating_duration_since(start).as_secs_f32()
+            / TOGGLE_ANIM_DURATION.as_secs_f32())
+        .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - raw).powi(3);
+        self.current = self.from + (self.target - self.from) * eased;
+        if raw >= 1.0 {
+            self.current = self.target;
+            self.start = None;
+            false
+        } else {
+            true
+        }
+    }
+
+    fn snap_to_target(&mut self) {
+        self.current = self.target;
+        self.from = self.target;
+        self.start = None;
+    }
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -313,6 +396,12 @@ pub struct UiController {
     tracking_mouse: bool,
     fonts: Option<FontSet>,
     class_registered: bool,
+    anim_enabled: ToggleAnim,
+    anim_old_tone: ToggleAnim,
+    anim_dev_apps: ToggleAnim,
+    anim_startup: ToggleAnim,
+    anim_mode: ToggleAnim,
+    anim_timer_active: bool,
 }
 
 thread_local! {
@@ -338,6 +427,12 @@ pub fn init_controller(state: SharedState, tray: TrayController) {
         tracking_mouse: false,
         fonts: None,
         class_registered: false,
+        anim_enabled: ToggleAnim::new(cfg.enabled),
+        anim_old_tone: ToggleAnim::new(cfg.old_tone_style),
+        anim_dev_apps: ToggleAnim::new(cfg.auto_disable_dev_apps),
+        anim_startup: ToggleAnim::new(start_with_windows),
+        anim_mode: ToggleAnim::new(cfg.mode == InputMode::Vni),
+        anim_timer_active: false,
     });
     UI_CTRL.with(|slot| {
         *slot.borrow_mut() = Some(ctrl);
@@ -371,6 +466,7 @@ pub fn show_settings_window() {
             Some(ctrl.settings_hwnd)
         } else {
             ctrl.start_with_windows = startup::is_enabled();
+            ctrl.anim_startup.set_target(ctrl.start_with_windows, false);
             None
         }
     })
@@ -510,6 +606,10 @@ impl UiController {
         if !self.enabled {
             self.dev_paused = false;
         }
+        let animate = !self.settings_hwnd.is_null();
+        if self.anim_enabled.set_target(self.enabled, animate) {
+            self.ensure_anim_timer();
+        }
         self.tray.sync(self.enabled, self.mode, self.dev_paused);
         self.repaint();
     }
@@ -518,6 +618,10 @@ impl UiController {
         self.enabled = val;
         if !val {
             self.dev_paused = false;
+        }
+        let animate = !self.settings_hwnd.is_null();
+        if self.anim_enabled.set_target(self.enabled, animate) {
+            self.ensure_anim_timer();
         }
         self.state.persist_enabled(val);
         self.tray.sync(self.enabled, self.mode, self.dev_paused);
@@ -533,6 +637,10 @@ impl UiController {
 
     pub fn handle_set_mode(&mut self, mode: InputMode) {
         self.mode = mode;
+        let animate = !self.settings_hwnd.is_null();
+        if self.anim_mode.set_target(mode == InputMode::Vni, animate) {
+            self.ensure_anim_timer();
+        }
         self.state.set_mode(mode);
         self.tray.sync(self.enabled, self.mode, self.dev_paused);
         self.repaint();
@@ -557,6 +665,48 @@ impl UiController {
         }
     }
 
+    fn ensure_anim_timer(&mut self) {
+        if !self.anim_timer_active && !self.settings_hwnd.is_null() {
+            unsafe {
+                SetTimer(self.settings_hwnd, ANIM_TIMER_ID, ANIM_INTERVAL_MS, None);
+            }
+            self.anim_timer_active = true;
+        }
+    }
+
+    fn stop_anim_timer(&mut self) {
+        if self.anim_timer_active {
+            if !self.settings_hwnd.is_null() {
+                unsafe {
+                    KillTimer(self.settings_hwnd, ANIM_TIMER_ID);
+                }
+            }
+            self.anim_timer_active = false;
+        }
+    }
+
+    fn step_animations(&mut self) {
+        let now = Instant::now();
+        let mut active = false;
+        active |= self.anim_enabled.step(now);
+        active |= self.anim_old_tone.step(now);
+        active |= self.anim_dev_apps.step(now);
+        active |= self.anim_startup.step(now);
+        active |= self.anim_mode.step(now);
+        self.repaint();
+        if !active {
+            self.stop_anim_timer();
+        }
+    }
+
+    fn snap_all_animations(&mut self) {
+        self.anim_enabled.snap_to_target();
+        self.anim_old_tone.snap_to_target();
+        self.anim_dev_apps.snap_to_target();
+        self.anim_startup.snap_to_target();
+        self.anim_mode.snap_to_target();
+    }
+
     fn repaint(&self) {
         if !self.settings_hwnd.is_null() {
             unsafe {
@@ -575,11 +725,15 @@ impl UiController {
 
     /// Trả về `true` nếu cần ẩn (hủy) cửa sổ cài đặt sau khi nhả `RefCell` borrow.
     fn on_click(&mut self, ctrl: ControlId) -> bool {
+        let animate = !self.settings_hwnd.is_null();
         match ctrl {
             ControlId::ToggleEnabled => {
                 self.enabled = !self.enabled;
                 if !self.enabled {
                     self.dev_paused = false;
+                }
+                if self.anim_enabled.set_target(self.enabled, animate) {
+                    self.ensure_anim_timer();
                 }
                 self.state.set_enabled(self.enabled);
                 self.tray.sync(self.enabled, self.mode, self.dev_paused);
@@ -589,6 +743,9 @@ impl UiController {
             ControlId::ModeTelex => {
                 if self.mode != InputMode::Telex {
                     self.mode = InputMode::Telex;
+                    if self.anim_mode.set_target(false, animate) {
+                        self.ensure_anim_timer();
+                    }
                     self.state.set_mode(self.mode);
                     self.tray.sync(self.enabled, self.mode, self.dev_paused);
                     self.repaint();
@@ -598,6 +755,9 @@ impl UiController {
             ControlId::ModeVni => {
                 if self.mode != InputMode::Vni {
                     self.mode = InputMode::Vni;
+                    if self.anim_mode.set_target(true, animate) {
+                        self.ensure_anim_timer();
+                    }
                     self.state.set_mode(self.mode);
                     self.tray.sync(self.enabled, self.mode, self.dev_paused);
                     self.repaint();
@@ -606,6 +766,9 @@ impl UiController {
             }
             ControlId::ToggleOldToneStyle => {
                 self.old_tone_style = !self.old_tone_style;
+                if self.anim_old_tone.set_target(self.old_tone_style, animate) {
+                    self.ensure_anim_timer();
+                }
                 self.state.set_old_tone_style(self.old_tone_style);
                 self.repaint();
                 false
@@ -619,6 +782,12 @@ impl UiController {
             }
             ControlId::ToggleDevApps => {
                 self.auto_disable_dev_apps = !self.auto_disable_dev_apps;
+                if self
+                    .anim_dev_apps
+                    .set_target(self.auto_disable_dev_apps, animate)
+                {
+                    self.ensure_anim_timer();
+                }
                 self.state
                     .set_auto_disable_dev_apps(self.auto_disable_dev_apps);
                 self.repaint();
@@ -629,8 +798,12 @@ impl UiController {
                 if startup::set_enabled(target).is_ok() {
                     self.start_with_windows = target;
                     self.state.set_start_with_windows(target);
+                    if self.anim_startup.set_target(target, animate) {
+                        self.ensure_anim_timer();
+                    }
                 } else {
                     self.start_with_windows = startup::is_enabled();
+                    self.anim_startup.set_target(self.start_with_windows, false);
                 }
                 self.repaint();
                 false
@@ -714,38 +887,45 @@ impl UiController {
                 }
 
                 // 4. Các toggle switches
-                draw_toggle(&mut canvas, layout.toggle_enabled, self.enabled, scale);
+                draw_toggle(
+                    &mut canvas,
+                    layout.toggle_enabled,
+                    self.anim_enabled.current,
+                    scale,
+                );
                 draw_toggle(
                     &mut canvas,
                     layout.toggle_old_tone,
-                    self.old_tone_style,
+                    self.anim_old_tone.current,
                     scale,
                 );
                 draw_toggle(
                     &mut canvas,
                     layout.toggle_dev,
-                    self.auto_disable_dev_apps,
+                    self.anim_dev_apps.current,
                     scale,
                 );
                 draw_toggle(
                     &mut canvas,
                     layout.toggle_startup,
-                    self.start_with_windows,
+                    self.anim_startup.current,
                     scale,
                 );
 
                 // 5. Nút Telex / VNI
+                let telex_p = 1.0 - self.anim_mode.current;
+                let vni_p = self.anim_mode.current;
                 draw_mode_btn(
                     &mut canvas,
                     layout.btn_telex,
-                    self.mode == InputMode::Telex,
+                    telex_p,
                     self.hovered == Some(ControlId::ModeTelex),
                     scale,
                 );
                 draw_mode_btn(
                     &mut canvas,
                     layout.btn_vni,
-                    self.mode == InputMode::Vni,
+                    vni_p,
                     self.hovered == Some(ControlId::ModeVni),
                     scale,
                 );
@@ -831,11 +1011,7 @@ impl UiController {
                     draw_text(
                         mem_dc,
                         fonts.button,
-                        if self.mode == InputMode::Telex {
-                            TEXT_WHITE
-                        } else {
-                            TEXT_SECONDARY
-                        },
+                        rgb_from(lerp_rgb(COLOR_TEXT_SECONDARY, COLOR_WHITE, telex_p)),
                         "Telex",
                         layout.btn_telex,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -843,11 +1019,7 @@ impl UiController {
                     draw_text(
                         mem_dc,
                         fonts.button,
-                        if self.mode == InputMode::Vni {
-                            TEXT_WHITE
-                        } else {
-                            TEXT_SECONDARY
-                        },
+                        rgb_from(lerp_rgb(COLOR_TEXT_SECONDARY, COLOR_WHITE, vni_p)),
                         "VNI",
                         layout.btn_vni,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -858,7 +1030,7 @@ impl UiController {
                         if self.recording_hotkey {
                             TEXT_BADGE_CYAN
                         } else {
-                            TEXT_SECONDARY
+                            rgb_from(COLOR_TEXT_SECONDARY)
                         },
                         &hk_label,
                         layout.btn_hotkey,
@@ -867,7 +1039,7 @@ impl UiController {
                     draw_text(
                         mem_dc,
                         fonts.button,
-                        TEXT_SECONDARY,
+                        rgb_from(COLOR_TEXT_SECONDARY),
                         "Ẩn",
                         layout.btn_hide,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -907,32 +1079,33 @@ const fn opaque(c: [u8; 3]) -> [u8; 4] {
     [c[0], c[1], c[2], 255]
 }
 
-fn draw_toggle(canvas: &mut Canvas<'_>, r: RectF, on: bool, scale: f32) {
-    let bg = if on { ACCENT_CYAN } else { BG_TOGGLER_OFF };
+fn draw_toggle(canvas: &mut Canvas<'_>, r: RectF, progress: f32, scale: f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let bg = lerp_rgb(BG_TOGGLER_OFF, ACCENT_CYAN, p);
     canvas.draw_rounded_box(r, r.h * 0.5, Some(bg), None);
 
     let pad = 3.0 * scale;
     let knob_r = (r.h - pad * 2.0) * 0.5;
     let cy = r.y + r.h * 0.5;
-    let cx = if on {
-        r.x + r.w - pad - knob_r
-    } else {
-        r.x + pad + knob_r
-    };
+    let left_cx = r.x + pad + knob_r;
+    let right_cx = r.x + r.w - pad - knob_r;
+    let cx = left_cx + (right_cx - left_cx) * p;
     canvas.fill_circle(cx, cy, knob_r, COLOR_WHITE);
 }
 
-fn draw_mode_btn(canvas: &mut Canvas<'_>, r: RectF, active: bool, hovered: bool, scale: f32) {
-    if active {
-        canvas.draw_rounded_box(r, 7.0 * scale, Some(ACCENT_CYAN), None);
-    } else {
-        let border = if hovered {
+fn draw_mode_btn(canvas: &mut Canvas<'_>, r: RectF, active_p: f32, hovered: bool, scale: f32) {
+    let p = active_p.clamp(0.0, 1.0);
+    let fill = (p > 0.004).then(|| lerp_rgb(BG_CARD, ACCENT_CYAN, p));
+    let border = (p < 0.996).then(|| {
+        let mut base = if hovered {
             ACCENT_CYAN_SOFT
         } else {
             opaque(BORDER_BTN)
         };
-        canvas.draw_rounded_box(r, 7.0 * scale, None, Some((border, 1.0 * scale)));
-    }
+        base[3] = (base[3] as f32 * (1.0 - p)).round() as u8;
+        (base, 1.0 * scale)
+    });
+    canvas.draw_rounded_box(r, 7.0 * scale, fill, border);
 }
 
 /// Software SDF renderer siêu nhẹ vẽ trực tiếp lên 32-bit BGRA DIB (anti-aliased 1px mượt mà,
@@ -1167,12 +1340,20 @@ unsafe extern "system" fn settings_wnd_proc(
             with_controller(|ctrl| ctrl.repaint());
             0
         }
+        WM_TIMER => {
+            if wparam == ANIM_TIMER_ID {
+                with_controller(|ctrl| ctrl.step_animations());
+            }
+            0
+        }
         WM_CLOSE => {
             hide_settings_window();
             0
         }
         WM_DESTROY => {
             with_controller(|ctrl| {
+                ctrl.stop_anim_timer();
+                ctrl.snap_all_animations();
                 ctrl.cancel_recording_if_needed();
                 ctrl.settings_hwnd = ptr::null_mut();
                 ctrl.hovered = None;
@@ -1183,5 +1364,48 @@ unsafe extern "system" fn settings_wnd_proc(
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lerp_rgb_endpoints_and_midpoint() {
+        assert_eq!(lerp_rgb([0, 0, 0], [100, 200, 50], 0.0), [0, 0, 0]);
+        assert_eq!(lerp_rgb([0, 0, 0], [100, 200, 50], 1.0), [100, 200, 50]);
+        assert_eq!(lerp_rgb([0, 0, 0], [100, 200, 50], 0.5), [50, 100, 25]);
+        assert_eq!(lerp_rgb([10, 20, 30], [100, 200, 50], -0.5), [10, 20, 30]);
+        assert_eq!(lerp_rgb([10, 20, 30], [100, 200, 50], 1.5), [100, 200, 50]);
+    }
+
+    #[test]
+    fn toggle_anim_snap_without_animation() {
+        let mut anim = ToggleAnim::new(false);
+        assert!(!anim.set_target(true, false));
+        assert_eq!(anim.current, 1.0);
+        assert!(anim.start.is_none());
+    }
+
+    #[test]
+    fn toggle_anim_progress_and_reverse_midflight() {
+        let mut anim = ToggleAnim::new(false);
+        assert!(anim.set_target(true, true));
+        let start = anim.start.expect("start timestamp should be set");
+
+        // Halfway through 180ms should be between 0 and 1 (ease-out > 0.5).
+        assert!(anim.step(start + TOGGLE_ANIM_DURATION / 2));
+        let mid = anim.current;
+        assert!(mid > 0.5 && mid < 1.0);
+
+        // Reversing mid-flight starts from current value without jumping.
+        assert!(anim.set_target(false, true));
+        assert!((anim.from - mid).abs() < f32::EPSILON);
+
+        let rev_start = anim.start.expect("reverse start timestamp should be set");
+        assert!(!anim.step(rev_start + TOGGLE_ANIM_DURATION));
+        assert_eq!(anim.current, 0.0);
+        assert!(anim.start.is_none());
     }
 }
