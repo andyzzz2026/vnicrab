@@ -18,6 +18,18 @@ pub const DEV_APPS: &[&str] = &[
     "devenv.exe",
 ];
 
+/// Danh sách tiến trình có ô nhập autocomplete (thanh địa chỉ trình duyệt, Excel).
+pub const AUTOCOMPLETE_APPS: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "brave.exe",
+    "firefox.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "browser.exe",
+    "excel.exe",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum InputMode {
     #[default]
@@ -145,6 +157,11 @@ pub fn is_dev_app_name(exe_name: &str) -> bool {
     DEV_APPS.iter().any(|&app| app == lower)
 }
 
+pub fn is_autocomplete_app_name(exe_name: &str) -> bool {
+    let lower = exe_name.to_ascii_lowercase();
+    AUTOCOMPLETE_APPS.iter().any(|&app| app == lower)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -153,6 +170,7 @@ pub struct AppConfig {
     pub hotkey: HotkeyConfig,
     pub auto_disable_dev_apps: bool,
     pub start_with_windows: bool,
+    pub old_tone_style: bool,
 }
 
 impl Default for AppConfig {
@@ -163,6 +181,7 @@ impl Default for AppConfig {
             hotkey: HotkeyConfig::default(),
             auto_disable_dev_apps: true,
             start_with_windows: false,
+            old_tone_style: false,
         }
     }
 }
@@ -220,6 +239,7 @@ mod tests {
             },
             auto_disable_dev_apps: false,
             start_with_windows: true,
+            old_tone_style: true,
         };
         let json = cfg.to_json().unwrap();
         let parsed = AppConfig::from_json(&json);
@@ -271,5 +291,9 @@ mod tests {
         assert!(!is_dev_app_name("notepad.exe"));
         assert!(!is_dev_app_name("chrome.exe"));
         assert!(!is_dev_app_name("explorer.exe"));
+        assert!(is_autocomplete_app_name("chrome.exe"));
+        assert!(is_autocomplete_app_name("MSEDGE.EXE"));
+        assert!(is_autocomplete_app_name("EXCEL.exe"));
+        assert!(!is_autocomplete_app_name("notepad.exe"));
     }
 }

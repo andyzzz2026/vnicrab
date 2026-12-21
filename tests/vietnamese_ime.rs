@@ -1,32 +1,64 @@
 use vnicrab::config::InputMode;
 use vnicrab::engine::{EditAction, Engine};
 
-/// Giả lập đúng 100% cách ứng dụng đích nhận `EditAction` từ Win32 hook.
+/// Giả lập đúng 100% cách ứng dụng đích nhận `EditAction` và điều hướng con trỏ từ Win32 hook.
 struct Sim {
     engine: Engine,
-    screen: String,
+    screen: Vec<char>,
+    cursor: usize,
 }
 
 impl Sim {
     fn new(mode: InputMode) -> Self {
         Self {
             engine: Engine::new(mode),
-            screen: String::new(),
+            screen: Vec::new(),
+            cursor: 0,
+        }
+    }
+
+    fn left_str(&self) -> String {
+        self.screen[..self.cursor].iter().collect()
+    }
+
+    fn assert_invariants(&self, ctx: &str) {
+        let left = self.left_str();
+        let rendered = self.engine.rendered();
+        assert!(
+            left.ends_with(rendered),
+            "DESYNC {ctx}: left={left:?}, full={:?}, cursor={}, engine.rendered()={rendered:?}",
+            self.output(),
+            self.cursor
+        );
+        for c in rendered.chars() {
+            assert!(
+                !('\u{0300}'..='\u{036F}').contains(&c),
+                "NFD combining char U+{:04X} found in {rendered:?}",
+                c as u32
+            );
         }
     }
 
     fn apply_action(&mut self, action: EditAction) {
-        let screen_chars = self.screen.chars().count();
         assert!(
-            action.backspaces <= screen_chars,
-            "Invalid backspaces={} for screen={:?} (len={screen_chars})",
+            action.backspaces <= self.cursor,
+            "Invalid backspaces={} for cursor={} screen={:?}",
             action.backspaces,
-            self.screen
+            self.cursor,
+            self.output()
         );
-        for _ in 0..action.backspaces {
-            self.screen.pop();
-        }
-        self.screen.push_str(&action.insert);
+        let start = self.cursor - action.backspaces;
+        self.screen.drain(start..self.cursor);
+        self.cursor = start;
+        let ins: Vec<char> = action.insert.chars().collect();
+        let ins_len = ins.len();
+        self.screen.splice(self.cursor..self.cursor, ins);
+        self.cursor += ins_len;
+    }
+
+    fn insert_literal(&mut self, ch: char) {
+        self.screen.insert(self.cursor, ch);
+        self.cursor += 1;
     }
 
     fn type_char(&mut self, ch: char) {
@@ -37,29 +69,12 @@ impl Sim {
         if let Some(action) = self.engine.process_char(ch) {
             self.apply_action(action);
             if is_delim {
-                self.screen.push(ch);
+                self.insert_literal(ch);
             }
         } else {
-            self.screen.push(ch);
+            self.insert_literal(ch);
         }
-        // Kiểm tra bất biến: `engine.rendered()` luôn khớp phần đuôi trên `screen`!
-        let rendered = self.engine.rendered();
-        assert!(
-            self.screen.ends_with(rendered),
-            "DESYNC after typing {:?}: screen={:?}, engine.rendered()={:?}",
-            ch,
-            self.screen,
-            rendered
-        );
-        // Kiểm tra không bao giờ xuất hiện combining diacritical marks (NFD).
-        for c in rendered.chars() {
-            assert!(
-                !('\u{0300}'..='\u{036F}').contains(&c),
-                "NFD combining char U+{:04X} found in {:?}",
-                c as u32,
-                rendered
-            );
-        }
+        self.assert_invariants(&format!("after typing {ch:?}"));
     }
 
     fn type_str(&mut self, s: &str) {
@@ -69,15 +84,48 @@ impl Sim {
     }
 
     fn backspace(&mut self) {
-        self.screen.pop();
+        if self.cursor > 0 {
+            self.screen.remove(self.cursor - 1);
+            self.cursor -= 1;
+        }
         self.engine.backspace();
-        let rendered = self.engine.rendered();
-        assert!(
-            self.screen.ends_with(rendered),
-            "DESYNC after backspace: screen={:?}, engine.rendered()={:?}",
-            self.screen,
-            rendered
-        );
+        self.assert_invariants("after backspace");
+    }
+
+    fn delete_forward(&mut self) {
+        if self.cursor < self.screen.len() {
+            self.screen.remove(self.cursor);
+        }
+        self.engine.delete_forward();
+        self.assert_invariants("after delete_forward");
+    }
+
+    fn move_left(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+        }
+        self.engine.move_left();
+        self.assert_invariants("after move_left");
+    }
+
+    fn move_right(&mut self) {
+        if self.cursor < self.screen.len() {
+            self.cursor += 1;
+        }
+        self.engine.move_right();
+        self.assert_invariants("after move_right");
+    }
+
+    fn move_home(&mut self) {
+        self.cursor = 0;
+        self.engine.move_home();
+        self.assert_invariants("after move_home");
+    }
+
+    fn move_end(&mut self) {
+        self.cursor = self.screen.len();
+        self.engine.move_end();
+        self.assert_invariants("after move_end");
     }
 
     fn commit(&mut self) {
@@ -86,8 +134,8 @@ impl Sim {
         }
     }
 
-    fn output(&self) -> &str {
-        &self.screen
+    fn output(&self) -> String {
+        self.screen.iter().collect()
     }
 }
 
@@ -932,17 +980,296 @@ fn group15_mode_switch_and_fuzz_invariants() {
     for mode in [InputMode::Telex, InputMode::Vni] {
         for _ in 0..500 {
             let mut sim = Sim::new(mode);
-            let len = (next_u64() % 24) as usize;
+            let len = (next_u64() % 28) as usize;
             for _ in 0..len {
                 let r = next_u64();
-                if r % 10 == 0 {
-                    sim.backspace();
-                } else {
-                    let ch = alphabet[(r as usize) % alphabet.len()];
-                    sim.type_char(ch);
+                match r % 16 {
+                    0 => sim.backspace(),
+                    1 => sim.delete_forward(),
+                    2 => sim.move_left(),
+                    3 => sim.move_right(),
+                    4 if r % 64 == 4 => sim.move_home(),
+                    5 if r % 64 == 5 => sim.move_end(),
+                    _ => {
+                        let ch = alphabet[(r as usize) % alphabet.len()];
+                        sim.type_char(ch);
+                    }
                 }
             }
             sim.commit();
         }
     }
+}
+
+#[test]
+fn group16_vni_inapplicable_digits_and_d98() {
+    assert_cases(
+        InputMode::Vni,
+        &[
+            ("d98", "đ8"),
+            ("d91", "đ1"),
+            ("d96", "đ6"),
+            ("d97", "đ7"),
+            ("d99", "d9"),
+            ("D98", "Đ8"),
+            ("bai29", "bài9"),
+            ("co7m8", "cơm8"),
+            ("tie6ng19", "tiếng9"),
+            ("d98i", "đ8i"),
+        ],
+    );
+
+    // d98 ("đ8") -> BKSP ("đ") -> i1 => "đí"
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("d98");
+    assert_eq!(sim.output(), "đ8");
+    sim.backspace();
+    assert_eq!(sim.output(), "đ");
+    sim.type_str("i1");
+    sim.commit();
+    assert_eq!(sim.output(), "đí");
+}
+
+#[test]
+fn group17_free_order_phonotactics_and_english_commit() {
+    assert_cases(
+        InputMode::Telex,
+        &[
+            ("benhej", "bệnh"),
+            ("benhje", "bệnh"),
+            ("lechej", "lệch"),
+            ("lechje", "lệch"),
+            ("kenhe", "kênh"),
+            ("eches", "ếch"),
+            ("quechej", "quệch"),
+            ("nguwoiwf", "người"),
+            ("huwouw", "hươu"),
+            ("techs ", "techs "),
+            ("benchs ", "benchs "),
+        ],
+    );
+    assert_cases(
+        InputMode::Vni,
+        &[
+            ("benh65", "bệnh"),
+            ("benh56", "bệnh"),
+            ("lech65", "lệch"),
+            ("kenh6", "kênh"),
+            ("ech61", "ếch"),
+            ("quech65", "quệch"),
+            ("ngu7oi72", "người"),
+            ("hu7ou7", "hươu"),
+            ("tech1 ", "tech1 "),
+        ],
+    );
+}
+
+#[test]
+fn group18_backspace_unlock_and_post_backspace_undo() {
+    // chaoff ("chaof") -> BKSP ("chao") -> 'f' => "chào"
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("chaoff");
+    assert_eq!(sim.output(), "chaof");
+    sim.backspace();
+    assert_eq!(sim.output(), "chao");
+    sim.type_char('f');
+    assert_eq!(sim.output(), "chào");
+
+    // tiengb ("tiengb") -> BKSP ("tieng") -> "es" => "tiếng"
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("tiengb");
+    sim.backspace();
+    sim.type_str("es");
+    assert_eq!(sim.output(), "tiếng");
+
+    // chaof ("chào") -> BKSP ("chà") -> 'f' => "chaf" (không phải "chàf")
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("chaof");
+    sim.backspace();
+    assert_eq!(sim.output(), "chà");
+    sim.type_char('f');
+    assert_eq!(sim.output(), "chaf");
+
+    // chao2 ("chào") -> BKSP ("chà") -> '2' => "cha2" (không phải "chà2")
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("chao2");
+    sim.backspace();
+    assert_eq!(sim.output(), "chà");
+    sim.type_char('2');
+    assert_eq!(sim.output(), "cha2");
+}
+
+#[test]
+fn group19_cursor_editing_start_middle_end() {
+    // 1. Backspace qua Space để sửa từ trước (VNI & Telex)
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("toi ");
+    sim.backspace();
+    sim.type_char('6');
+    assert_eq!(sim.output(), "tôi");
+
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("toi ");
+    sim.backspace();
+    sim.type_char('o');
+    assert_eq!(sim.output(), "tôi");
+
+    // 2. Backspace xuyên qua từ sau để sửa dấu từ trước
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("tieng viet");
+    for _ in 0..5 {
+        sim.backspace();
+    }
+    sim.type_str("es");
+    assert_eq!(sim.output(), "tiếng");
+
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("tieng viet");
+    for _ in 0..5 {
+        sim.backspace();
+    }
+    sim.type_str("61");
+    assert_eq!(sim.output(), "tiếng");
+
+    // 3. Thêm dấu ở giữa câu bằng phím mũi tên Left
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("toi di hoc");
+    for _ in 0..7 {
+        sim.move_left();
+    }
+    sim.type_char('6');
+    assert_eq!(sim.output(), "tôi di hoc");
+
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("toi di hoc");
+    for _ in 0..7 {
+        sim.move_left();
+    }
+    sim.type_char('o');
+    assert_eq!(sim.output(), "tôi di hoc");
+
+    // 4. Về đầu dòng (Home) và gõ đ
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("an com");
+    sim.move_home();
+    sim.type_str("d9");
+    assert_eq!(sim.output(), "đan com");
+
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("an com");
+    sim.move_home();
+    sim.type_str("dd");
+    assert_eq!(sim.output(), "đan com");
+
+    // 5. Xóa 1 ký tự ở giữa rồi gõ lại tiếng Việt
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("ban hoc");
+    for _ in 0..5 {
+        sim.move_left();
+    }
+    sim.backspace();
+    sim.type_str("a61");
+    assert_eq!(sim.output(), "bấn hoc");
+
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("ban hoc");
+    for _ in 0..5 {
+        sim.move_left();
+    }
+    sim.backspace();
+    sim.type_str("aas");
+    assert_eq!(sim.output(), "bấn hoc");
+
+    // 6. Xóa 1 ký tự ở đầu rồi gõ lại tiếng Việt
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("dan");
+    sim.move_home();
+    sim.move_right();
+    sim.backspace();
+    sim.type_str("d9");
+    assert_eq!(sim.output(), "đan");
+
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("dan");
+    sim.move_home();
+    sim.move_right();
+    sim.backspace();
+    sim.type_str("dd");
+    assert_eq!(sim.output(), "đan");
+
+    // 7. Sửa dấu từ ở giữa sau khi xóa 1 ký tự sai
+    let mut sim = Sim::new(InputMode::Vni);
+    sim.type_str("toix di");
+    for _ in 0..3 {
+        sim.move_left();
+    }
+    sim.backspace();
+    sim.type_char('6');
+    assert_eq!(sim.output(), "tôi di");
+
+    // 8. Delete phía trước rồi gõ dấu ở cuối
+    let mut sim = Sim::new(InputMode::Telex);
+    sim.type_str("toib di");
+    sim.move_home();
+    for _ in 0..3 {
+        sim.move_right();
+    }
+    sim.delete_forward();
+    sim.type_char('o');
+    assert_eq!(sim.output(), "tôi di");
+}
+
+#[test]
+fn group20_old_tone_style_setting() {
+    let eval_with_style = |mode: InputMode, old_style: bool, input: &str| -> String {
+        let mut sim = Sim::new(mode);
+        sim.engine.set_old_tone_style(old_style);
+        sim.type_str(input);
+        sim.commit();
+        sim.output()
+    };
+
+    // Kiểu cũ (old_tone_style = true): oa, oe, uy đặt dấu ở nguyên âm đầu.
+    for (input, expected) in [
+        ("hoaf", "hòa"),
+        ("hoas", "hóa"),
+        ("hoar", "hỏa"),
+        ("khoer", "khỏe"),
+        ("xoef", "xòe"),
+        ("thuyr", "thủy"),
+        ("tuys", "túy"),
+        // Vần đóng, qu/gi, và vần ba giữ nguyên như kiểu mới
+        ("toans", "toán"),
+        ("hoachj", "hoạch"),
+        ("huynhf", "huỳnh"),
+        ("quas", "quá"),
+        ("quys", "quý"),
+        ("gias", "giá"),
+        ("ngoaif", "ngoài"),
+    ] {
+        assert_eq!(eval_with_style(InputMode::Telex, true, input), expected, "Telex old {input:?}");
+    }
+
+    for (input, expected) in [
+        ("hoa2", "hòa"),
+        ("khoe3", "khỏe"),
+        ("thuy3", "thủy"),
+        ("toan1", "toán"),
+        ("hoach5", "hoạch"),
+        ("huynh2", "huỳnh"),
+        ("qua1", "quá"),
+        ("quy1", "quý"),
+        ("gia1", "giá"),
+        ("ngoai2", "ngoài"),
+    ] {
+        assert_eq!(eval_with_style(InputMode::Vni, true, input), expected, "VNI old {input:?}");
+    }
+
+    // Kiểu mới (old_tone_style = false) vẫn hoạt động như mặc định.
+    assert_eq!(eval_with_style(InputMode::Telex, false, "hoaf"), "hoà");
+    assert_eq!(eval_with_style(InputMode::Telex, false, "khoer"), "khoẻ");
+    assert_eq!(eval_with_style(InputMode::Telex, false, "thuyr"), "thuỷ");
+    assert_eq!(eval_with_style(InputMode::Vni, false, "hoa2"), "hoà");
+    assert_eq!(eval_with_style(InputMode::Vni, false, "khoe3"), "khoẻ");
+    assert_eq!(eval_with_style(InputMode::Vni, false, "thuy3"), "thuỷ");
 }

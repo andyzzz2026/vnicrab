@@ -131,7 +131,7 @@ impl TrayController {
             icon_en,
             icon_app,
         };
-        ctrl.add_or_modify(NIM_ADD, enabled, mode);
+        ctrl.add_or_modify(NIM_ADD, enabled, mode, false);
         Ok(ctrl)
     }
 
@@ -139,16 +139,16 @@ impl TrayController {
         self.icon_app
     }
 
-    pub fn sync(&self, enabled: bool, mode: InputMode) {
-        self.add_or_modify(NIM_MODIFY, enabled, mode);
+    pub fn sync(&self, enabled: bool, mode: InputMode, dev_paused: bool) {
+        self.add_or_modify(NIM_MODIFY, enabled, mode, dev_paused);
     }
 
     /// Đăng ký lại icon sau khi Windows Explorer khởi động lại (`TaskbarCreated`).
-    pub fn restore(&self, enabled: bool, mode: InputMode) {
-        self.add_or_modify(NIM_ADD, enabled, mode);
+    pub fn restore(&self, enabled: bool, mode: InputMode, dev_paused: bool) {
+        self.add_or_modify(NIM_ADD, enabled, mode, dev_paused);
     }
 
-    fn add_or_modify(&self, message: u32, enabled: bool, mode: InputMode) {
+    fn add_or_modify(&self, message: u32, enabled: bool, mode: InputMode, dev_paused: bool) {
         unsafe {
             let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
             nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -156,9 +156,13 @@ impl TrayController {
             nid.uID = TRAY_UID;
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.uCallbackMessage = WM_TRAY_ICON;
-            nid.hIcon = if enabled { self.icon_vn } else { self.icon_en };
+            nid.hIcon = if enabled && !dev_paused {
+                self.icon_vn
+            } else {
+                self.icon_en
+            };
 
-            let tip = format_tooltip(enabled, mode);
+            let tip = format_tooltip(enabled, mode, dev_paused);
             let wide: Vec<u16> = OsStr::new(&tip).encode_wide().collect();
             let max_len = nid.szTip.len().saturating_sub(1);
             let copy_len = wide.len().min(max_len);
@@ -258,10 +262,12 @@ impl Drop for TrayController {
     }
 }
 
-fn format_tooltip(enabled: bool, mode: InputMode) -> String {
-    if enabled {
-        format!("VN IME — Tiếng Việt ({})", mode.label())
-    } else {
+fn format_tooltip(enabled: bool, mode: InputMode, dev_paused: bool) -> String {
+    if !enabled {
         "VN IME — Tiếng Anh (E)".to_string()
+    } else if dev_paused {
+        "VN IME — Tạm tắt trong Terminal / IDE".to_string()
+    } else {
+        format!("VN IME — Tiếng Việt ({})", mode.label())
     }
 }

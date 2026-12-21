@@ -35,7 +35,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WINDOW_TITLE: &str = "VN IME";
 const SETTINGS_CLASS_NAME: &str = "VniCrabSettingsWindowClass";
 const LOGICAL_WIDTH: i32 = 400;
-const LOGICAL_HEIGHT: i32 = 416;
+const LOGICAL_HEIGHT: i32 = 472;
 
 // Bảng màu theo docs/ui-design-reference.png (Dark Cyan)
 const BG_WINDOW: [u8; 3] = [0x17, 0x1A, 0x21];
@@ -72,6 +72,7 @@ enum ControlId {
     ToggleEnabled,
     ModeTelex,
     ModeVni,
+    ToggleOldToneStyle,
     RecordHotkey,
     ToggleDevApps,
     ToggleStartup,
@@ -105,10 +106,11 @@ struct Layout {
     logo: RectF,
     title: RectF,
     badge: RectF,
-    cards: [RectF; 5],
+    cards: [RectF; 6],
     toggle_enabled: RectF,
     btn_telex: RectF,
     btn_vni: RectF,
+    toggle_old_tone: RectF,
     btn_hotkey: RectF,
     toggle_dev: RectF,
     toggle_startup: RectF,
@@ -129,7 +131,7 @@ impl Layout {
             y: 0.0,
             w: 0.0,
             h: 0.0,
-        }; 5];
+        }; 6];
         for (i, c) in cards.iter_mut().enumerate() {
             *c = RectF {
                 x: s(pad),
@@ -169,7 +171,7 @@ impl Layout {
         };
 
         let hk_w = (hotkey_label.chars().count() as f32 * 7.2 + 26.0).clamp(68.0, 150.0);
-        let hk_y = start_y + 2.0 * (card_h + card_gap) + (card_h - 28.0) * 0.5;
+        let hk_y = start_y + 3.0 * (card_h + card_gap) + (card_h - 28.0) * 0.5;
         let btn_hotkey = RectF {
             x: s(pad + card_w - card_right_pad - hk_w),
             y: s(hk_y),
@@ -207,9 +209,10 @@ impl Layout {
             toggle_enabled: make_toggle(0),
             btn_telex,
             btn_vni,
+            toggle_old_tone: make_toggle(2),
             btn_hotkey,
-            toggle_dev: make_toggle(3),
-            toggle_startup: make_toggle(4),
+            toggle_dev: make_toggle(4),
+            toggle_startup: make_toggle(5),
             btn_hide,
         }
     }
@@ -221,6 +224,8 @@ impl Layout {
             Some(ControlId::ModeTelex)
         } else if self.btn_vni.contains(px, py) {
             Some(ControlId::ModeVni)
+        } else if self.toggle_old_tone.contains(px, py) {
+            Some(ControlId::ToggleOldToneStyle)
         } else if self.btn_hotkey.contains(px, py) {
             Some(ControlId::RecordHotkey)
         } else if self.toggle_dev.contains(px, py) {
@@ -302,6 +307,8 @@ pub struct UiController {
     recording_hotkey: bool,
     auto_disable_dev_apps: bool,
     start_with_windows: bool,
+    old_tone_style: bool,
+    dev_paused: bool,
     hovered: Option<ControlId>,
     tracking_mouse: bool,
     fonts: Option<FontSet>,
@@ -325,6 +332,8 @@ pub fn init_controller(state: SharedState, tray: TrayController) {
         recording_hotkey: false,
         auto_disable_dev_apps: cfg.auto_disable_dev_apps,
         start_with_windows,
+        old_tone_style: cfg.old_tone_style,
+        dev_paused: false,
         hovered: None,
         tracking_mouse: false,
         fonts: None,
@@ -492,28 +501,47 @@ impl UiController {
         self.mode
     }
 
+    pub fn dev_paused(&self) -> bool {
+        self.dev_paused
+    }
+
     pub fn handle_toggle_enabled(&mut self) {
         self.enabled = self.state.toggle_enabled();
-        self.tray.sync(self.enabled, self.mode);
+        if !self.enabled {
+            self.dev_paused = false;
+        }
+        self.tray.sync(self.enabled, self.mode, self.dev_paused);
         self.repaint();
     }
 
     pub fn handle_enabled_changed(&mut self, val: bool) {
         self.enabled = val;
-        self.tray.sync(self.enabled, self.mode);
+        if !val {
+            self.dev_paused = false;
+        }
+        self.state.persist_enabled(val);
+        self.tray.sync(self.enabled, self.mode, self.dev_paused);
         self.repaint();
+    }
+
+    pub fn handle_dev_app_paused(&mut self, paused: bool) {
+        if self.dev_paused != paused {
+            self.dev_paused = paused;
+            self.tray.sync(self.enabled, self.mode, self.dev_paused);
+        }
     }
 
     pub fn handle_set_mode(&mut self, mode: InputMode) {
         self.mode = mode;
         self.state.set_mode(mode);
-        self.tray.sync(self.enabled, self.mode);
+        self.tray.sync(self.enabled, self.mode, self.dev_paused);
         self.repaint();
     }
 
     pub fn handle_hotkey_recorded(&mut self, hk: HotkeyConfig) {
         self.hotkey = hk;
         self.recording_hotkey = false;
+        self.state.persist_hotkey(hk);
         self.repaint();
     }
 
@@ -550,8 +578,11 @@ impl UiController {
         match ctrl {
             ControlId::ToggleEnabled => {
                 self.enabled = !self.enabled;
+                if !self.enabled {
+                    self.dev_paused = false;
+                }
                 self.state.set_enabled(self.enabled);
-                self.tray.sync(self.enabled, self.mode);
+                self.tray.sync(self.enabled, self.mode, self.dev_paused);
                 self.repaint();
                 false
             }
@@ -559,7 +590,7 @@ impl UiController {
                 if self.mode != InputMode::Telex {
                     self.mode = InputMode::Telex;
                     self.state.set_mode(self.mode);
-                    self.tray.sync(self.enabled, self.mode);
+                    self.tray.sync(self.enabled, self.mode, self.dev_paused);
                     self.repaint();
                 }
                 false
@@ -568,9 +599,15 @@ impl UiController {
                 if self.mode != InputMode::Vni {
                     self.mode = InputMode::Vni;
                     self.state.set_mode(self.mode);
-                    self.tray.sync(self.enabled, self.mode);
+                    self.tray.sync(self.enabled, self.mode, self.dev_paused);
                     self.repaint();
                 }
+                false
+            }
+            ControlId::ToggleOldToneStyle => {
+                self.old_tone_style = !self.old_tone_style;
+                self.state.set_old_tone_style(self.old_tone_style);
+                self.repaint();
                 false
             }
             ControlId::RecordHotkey => {
@@ -680,6 +717,12 @@ impl UiController {
                 draw_toggle(&mut canvas, layout.toggle_enabled, self.enabled, scale);
                 draw_toggle(
                     &mut canvas,
+                    layout.toggle_old_tone,
+                    self.old_tone_style,
+                    scale,
+                );
+                draw_toggle(
+                    &mut canvas,
                     layout.toggle_dev,
                     self.auto_disable_dev_apps,
                     scale,
@@ -763,6 +806,7 @@ impl UiController {
                     let labels = [
                         "Bật gõ Tiếng Việt",
                         "Kiểu gõ",
+                        "Đặt dấu kiểu cũ (hòa, khỏe, thủy)",
                         "Phím chuyển nhanh",
                         "Tự động tắt trong Terminal / IDE",
                         "Khởi động cùng Windows",

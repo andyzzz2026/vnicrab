@@ -11,6 +11,7 @@ pub const WM_APP_EVENT: u32 = WM_APP + 100;
 pub enum AppEvent {
     ToggleEnabled,
     EnabledChanged(bool),
+    DevAppPausedChanged(bool),
     SetMode(InputMode),
     HotkeyRecorded(HotkeyConfig),
     HotkeyCancel,
@@ -24,6 +25,7 @@ pub enum AppEvent {
 pub struct SharedState {
     pub enabled: Arc<AtomicBool>,
     pub auto_disable_dev_apps: Arc<AtomicBool>,
+    pub old_tone_style: Arc<AtomicBool>,
     pub is_recording_hotkey: Arc<AtomicBool>,
     mode: Arc<AtomicU8>,
     hotkey_bits: Arc<AtomicU64>,
@@ -36,12 +38,14 @@ impl SharedState {
     pub fn new(config: AppConfig, event_tx: Sender<AppEvent>) -> Self {
         let enabled = config.enabled;
         let auto_disable_dev_apps = config.auto_disable_dev_apps;
+        let old_tone_style = config.old_tone_style;
         let mode = config.mode.as_u8();
         let hotkey_bits = config.hotkey.pack();
 
         Self {
             enabled: Arc::new(AtomicBool::new(enabled)),
             auto_disable_dev_apps: Arc::new(AtomicBool::new(auto_disable_dev_apps)),
+            old_tone_style: Arc::new(AtomicBool::new(old_tone_style)),
             is_recording_hotkey: Arc::new(AtomicBool::new(false)),
             mode: Arc::new(AtomicU8::new(mode)),
             hotkey_bits: Arc::new(AtomicU64::new(hotkey_bits)),
@@ -61,16 +65,26 @@ impl SharedState {
 
     pub fn set_enabled(&self, val: bool) {
         self.enabled.store(val, Ordering::Relaxed);
-        if let Ok(mut cfg) = self.config.lock() {
-            cfg.enabled = val;
-            cfg.save();
-        }
+        self.persist_enabled(val);
     }
 
     pub fn toggle_enabled(&self) -> bool {
         let next = !self.is_enabled();
         self.set_enabled(next);
         next
+    }
+
+    /// Cập nhật trạng thái bật/tắt lock-free dành riêng cho thread hook (không Disk I/O).
+    pub fn toggle_enabled_atomic(&self) -> bool {
+        !self.enabled.fetch_xor(true, Ordering::AcqRel)
+    }
+
+    /// Ghi trạng thái bật/tắt ra file cấu hình (gọi trên UI thread).
+    pub fn persist_enabled(&self, val: bool) {
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.enabled = val;
+            cfg.save();
+        }
     }
 
     pub fn mode(&self) -> InputMode {
@@ -89,8 +103,13 @@ impl SharedState {
         HotkeyConfig::unpack(self.hotkey_bits.load(Ordering::Relaxed))
     }
 
-    pub fn set_hotkey(&self, hotkey: HotkeyConfig) {
+    /// Cập nhật phím tắt lock-free dành riêng cho thread hook (không Disk I/O).
+    pub fn set_hotkey_atomic(&self, hotkey: HotkeyConfig) {
         self.hotkey_bits.store(hotkey.pack(), Ordering::Relaxed);
+    }
+
+    /// Ghi phím tắt ra file cấu hình (gọi trên UI thread).
+    pub fn persist_hotkey(&self, hotkey: HotkeyConfig) {
         if let Ok(mut cfg) = self.config.lock() {
             cfg.hotkey = hotkey;
             cfg.save();
@@ -112,6 +131,18 @@ impl SharedState {
     pub fn set_start_with_windows(&self, val: bool) {
         if let Ok(mut cfg) = self.config.lock() {
             cfg.start_with_windows = val;
+            cfg.save();
+        }
+    }
+
+    pub fn old_tone_style(&self) -> bool {
+        self.old_tone_style.load(Ordering::Relaxed)
+    }
+
+    pub fn set_old_tone_style(&self, val: bool) {
+        self.old_tone_style.store(val, Ordering::Relaxed);
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.old_tone_style = val;
             cfg.save();
         }
     }

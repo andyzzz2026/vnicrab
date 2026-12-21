@@ -205,17 +205,40 @@ impl WordState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockAction {
+    None,
+    RestoreRaw,
+    AppendLiteralAndLock,
+}
+
+const MAX_LINE_BUF: usize = 512;
+
 pub struct Engine {
     mode: InputMode,
+    old_tone_style: bool,
     word: WordState,
+    line_buf: Vec<char>,
+    cursor: usize,
 }
 
 impl Engine {
     pub fn new(mode: InputMode) -> Self {
         Self {
             mode,
+            old_tone_style: false,
             word: WordState::default(),
+            line_buf: Vec::new(),
+            cursor: 0,
         }
+    }
+
+    pub fn old_tone_style(&self) -> bool {
+        self.old_tone_style
+    }
+
+    pub fn set_old_tone_style(&mut self, val: bool) {
+        self.old_tone_style = val;
     }
 
     pub fn mode(&self) -> InputMode {
@@ -231,10 +254,99 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.word.clear();
+        self.line_buf.clear();
+        self.cursor = 0;
     }
 
     pub fn rendered(&self) -> &str {
         &self.word.rendered
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    fn apply_line_edit(&mut self, backspaces: usize, insert: &str) {
+        let remove = backspaces.min(self.cursor);
+        let start = self.cursor - remove;
+        if remove > 0 {
+            self.line_buf.drain(start..self.cursor);
+            self.cursor = start;
+        }
+        if !insert.is_empty() {
+            let chars: Vec<char> = insert.chars().collect();
+            let count = chars.len();
+            self.line_buf.splice(self.cursor..self.cursor, chars);
+            self.cursor += count;
+        }
+        if self.line_buf.len() > MAX_LINE_BUF {
+            let excess = self.line_buf.len() - MAX_LINE_BUF;
+            self.line_buf.drain(0..excess);
+            self.cursor = self.cursor.saturating_sub(excess);
+        }
+    }
+
+    fn sync_word_from_cursor(&mut self) {
+        self.word.clear();
+        if self.cursor == 0 {
+            return;
+        }
+        let mut start = self.cursor;
+        while start > 0 && is_token_char(self.line_buf[start - 1]) {
+            start -= 1;
+        }
+        if start == self.cursor {
+            return;
+        }
+        let token: String = self.line_buf[start..self.cursor].iter().collect();
+        self.word.rendered = token.clone();
+        self.word.raw = token.clone();
+        if let Some((chars, tone, had_transform)) = try_decompose_vn_word(&token)
+            && is_valid_syllable_prefix(&chars)
+        {
+            self.word.chars = chars;
+            self.word.tone = tone;
+            self.word.had_transform = had_transform;
+            self.word.raw_locked = false;
+        } else {
+            self.word.raw_locked = true;
+        }
+    }
+
+    /// Di chuyển con trỏ sang trái 1 ký tự và đồng bộ từ bên trái con trỏ.
+    pub fn move_left(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+        }
+        self.sync_word_from_cursor();
+    }
+
+    /// Di chuyển con trỏ sang phải 1 ký tự và đồng bộ từ bên trái con trỏ.
+    pub fn move_right(&mut self) {
+        if self.cursor < self.line_buf.len() {
+            self.cursor += 1;
+        }
+        self.sync_word_from_cursor();
+    }
+
+    /// Di chuyển con trỏ về đầu dòng.
+    pub fn move_home(&mut self) {
+        self.cursor = 0;
+        self.sync_word_from_cursor();
+    }
+
+    /// Di chuyển con trỏ về cuối dòng.
+    pub fn move_end(&mut self) {
+        self.cursor = self.line_buf.len();
+        self.sync_word_from_cursor();
+    }
+
+    /// Xử lý `VK_DELETE`: xóa ký tự ngay sau con trỏ và đồng bộ lại từ hiện tại.
+    pub fn delete_forward(&mut self) {
+        if self.cursor < self.line_buf.len() {
+            self.line_buf.remove(self.cursor);
+        }
+        self.sync_word_from_cursor();
     }
 
     /// Gọi khi gặp delimiter (Space, Enter, Tab, dấu câu, '0' ở VNI...).
@@ -246,6 +358,9 @@ impl Engine {
             && !is_valid_syllable_commit(&self.word.chars, self.word.tone)
         {
             let edit = diff_edit(&self.word.rendered, &self.word.raw);
+            if let Some(ref e) = edit {
+                self.apply_line_edit(e.backspaces, &e.insert);
+            }
             self.word.clear();
             edit
         } else {
@@ -255,9 +370,31 @@ impl Engine {
         action
     }
 
-    /// Xử lý `VK_BACK`: đồng bộ với việc ứng dụng đích đã xóa 1 ký tự Unicode cuối.
+    /// Commit từ hiện tại kèm theo ký tự delimiter (Space/Tab/Enter...).
+    /// Với Enter (`\n` / `\r`), sẽ reset bộ đệm dòng sau khi commit.
+    pub fn commit_delimiter(&mut self, delim: Option<char>) -> Option<EditAction> {
+        let action = self.commit();
+        match delim {
+            Some('\n' | '\r') => {
+                self.reset();
+            }
+            Some(c) => {
+                self.apply_line_edit(0, &c.to_string());
+            }
+            None => {}
+        }
+        action
+    }
+
+    /// Xử lý `VK_BACK`: đồng bộ với việc ứng dụng đích đã xóa 1 ký tự Unicode trước con trỏ.
     pub fn backspace(&mut self) {
+        if self.cursor > 0 {
+            self.line_buf.remove(self.cursor - 1);
+            self.cursor -= 1;
+        }
         if self.word.rendered.is_empty() {
+            // Có thể vừa xóa dấu cách nối liền về cuối từ trước đó -> nạp lại từ bên trái con trỏ.
+            self.sync_word_from_cursor();
             return;
         }
         self.word.rendered.pop();
@@ -270,22 +407,16 @@ impl Engine {
             self.word.last_standalone_w = false;
             self.word.last_tone_key = None;
             self.word.last_shape_key = None;
-            // Nếu xóa ký tự gây undo/lỗi (vd: `a66` -> `"a6"` -> BKSP -> `"a"`, `aaa` -> `"aa"` -> BKSP -> `"a"`),
-            // kiểm tra xem phần còn lại đã hợp lệ lại chưa để mở khóa cho phép gõ dấu lại.
-            if self.word.rendered.chars().all(|c| c.is_ascii_alphabetic()) {
-                let rebuilt: Vec<StyledChar> = self
-                    .word
-                    .rendered
-                    .chars()
-                    .map(StyledChar::plain)
-                    .collect();
-                if rebuilt.len() == 1 && is_valid_syllable_prefix(&rebuilt) {
-                    self.word.chars = rebuilt;
-                    self.word.tone = Tone::None;
-                    self.word.raw = self.word.rendered.clone();
-                    self.word.raw_locked = false;
-                    self.word.had_transform = false;
-                }
+            // Nếu xóa ký tự gây undo/lỗi (vd: `d98` -> `đ`, `chaoff` -> BKSP -> `chao`, `tiengb` -> `tieng`),
+            // phân rã lại toàn bộ phần còn lại để mở khóa cho phép gõ dấu tiếp.
+            if let Some((rebuilt, tone, had_transform)) = try_decompose_vn_word(&self.word.rendered)
+                && is_valid_syllable_prefix(&rebuilt)
+            {
+                self.word.chars = rebuilt;
+                self.word.tone = tone;
+                self.word.raw = self.word.rendered.clone();
+                self.word.raw_locked = false;
+                self.word.had_transform = had_transform;
             }
             return;
         }
@@ -324,7 +455,7 @@ impl Engine {
             InputMode::Vni => !ch.is_ascii_alphabetic() && !matches!(ch, '1'..='9'),
         };
         if is_delimiter {
-            return self.commit();
+            return self.commit_delimiter(Some(ch));
         }
 
         let old_rendered = self.word.rendered.clone();
@@ -332,25 +463,44 @@ impl Engine {
 
         if self.word.raw_locked {
             self.word.rendered.push(ch);
+            self.apply_line_edit(0, &ch.to_string());
             return None;
         }
 
         let mut modified = false;
-        let mut force_lock = false;
+        let mut lock_action = LockAction::None;
 
         match self.mode {
             InputMode::Telex => {
-                self.process_telex_char(ch, &mut modified, &mut force_lock);
+                self.process_telex_char(ch, &mut modified, &mut lock_action);
             }
             InputMode::Vni => {
-                self.process_vni_char(ch, &mut modified, &mut force_lock);
+                self.process_vni_char(ch, &mut modified, &mut lock_action);
             }
         }
 
-        if force_lock {
-            self.word.raw_locked = true;
-            self.word.rendered = self.word.raw.clone();
-            return diff_or_passthrough(&old_rendered, &self.word.rendered, ch);
+        match lock_action {
+            LockAction::AppendLiteralAndLock => {
+                // Phím số VNI không có ký tự đích (vd: `d98` -> `đ8`, `bai29` -> `bài9`, `v1` -> `v1`).
+                // Giữ nguyên phần tiếng Việt đã render, nối nguyên ký tự số và khóa từ.
+                self.word.raw_locked = true;
+                self.word.rendered.push(ch);
+                self.word.raw = self.word.rendered.clone();
+                self.apply_line_edit(0, &ch.to_string());
+                return None;
+            }
+            LockAction::RestoreRaw => {
+                self.word.raw_locked = true;
+                self.word.rendered = self.word.raw.clone();
+                let edit = diff_or_passthrough(&old_rendered, &self.word.rendered, ch);
+                if let Some(ref e) = edit {
+                    self.apply_line_edit(e.backspaces, &e.insert);
+                } else {
+                    self.apply_line_edit(0, &ch.to_string());
+                }
+                return edit;
+            }
+            LockAction::None => {}
         }
 
         // Sau khi biến đổi hoặc thêm ký tự, kiểm tra âm vị tiếng Việt (dạng prefix).
@@ -366,11 +516,18 @@ impl Engine {
                     // Khôi phục lại chuỗi phím gốc vì từ không phải âm tiết tiếng Việt (vd: windows, web, workflow, server, nice...)
                     self.word.raw_locked = true;
                     self.word.rendered = self.word.raw.clone();
-                    return diff_or_passthrough(&old_rendered, &self.word.rendered, ch);
+                    let edit = diff_or_passthrough(&old_rendered, &self.word.rendered, ch);
+                    if let Some(ref e) = edit {
+                        self.apply_line_edit(e.backspaces, &e.insert);
+                    } else {
+                        self.apply_line_edit(0, &ch.to_string());
+                    }
+                    return edit;
                 }
                 // Chưa từng biến đổi nhưng đã rõ là từ ngoại lai → khóa để tránh biến đổi sai về sau.
                 self.word.raw_locked = true;
                 self.word.rendered = self.word.raw.clone();
+                self.apply_line_edit(0, &ch.to_string());
                 return None;
             }
         }
@@ -379,18 +536,24 @@ impl Engine {
             self.word.had_transform = true;
         }
 
-        let new_rendered = render_word(&self.word.chars, self.word.tone);
+        let new_rendered = render_word(&self.word.chars, self.word.tone, self.old_tone_style);
         self.word.rendered = new_rendered;
-        diff_or_passthrough(&old_rendered, &self.word.rendered, ch)
+        let edit = diff_or_passthrough(&old_rendered, &self.word.rendered, ch);
+        if let Some(ref e) = edit {
+            self.apply_line_edit(e.backspaces, &e.insert);
+        } else {
+            self.apply_line_edit(0, &ch.to_string());
+        }
+        edit
     }
 
-    fn process_telex_char(&mut self, ch: char, modified: &mut bool, force_lock: &mut bool) {
+    fn process_telex_char(&mut self, ch: char, modified: &mut bool, lock_action: &mut LockAction) {
         let lower = ch.to_ascii_lowercase();
 
         // 1. Hoàn tác standalone w khi gõ lặp: w -> ư, ww -> w (khóa raw).
         if lower == 'w' && self.word.last_standalone_w {
             self.word.last_standalone_w = false;
-            *force_lock = true;
+            *lock_action = LockAction::RestoreRaw;
             // Sửa raw từ "w" -> "w" (thực tế raw đã chứa "ww", ta muốn giữ 1 chữ 'w' giữ hoa/thường chữ đầu).
             let first_w = self
                 .word
@@ -413,7 +576,7 @@ impl Engine {
 
         // 3. Thử áp dụng phím dấu thanh (s, f, r, x, j). KHÔNG có phím 'z'.
         if let Some(tone) = telex_tone(lower) {
-            if self.apply_tone(tone, lower, modified, force_lock) {
+            if self.apply_tone(tone, ch, modified, lock_action) {
                 return;
             }
             // Không có nguyên âm để đặt dấu → push literal.
@@ -425,7 +588,7 @@ impl Engine {
 
         // 4. Phím 'd': cho phép d...d tự do giống UniKey (dd, dad, did, dangd, duowcdj).
         if lower == 'd' {
-            if self.apply_stroke_d(ch, modified, force_lock) {
+            if self.apply_stroke_d(ch, modified, lock_action) {
                 return;
             }
             self.word.chars.push(StyledChar::plain(ch));
@@ -436,7 +599,7 @@ impl Engine {
 
         // 5. Phím 'w': ă / ơ / ư / ươ / ưa / ưu / oă / standalone ư.
         if lower == 'w' {
-            if self.apply_horn_or_breve_w(ch, modified, force_lock) {
+            if self.apply_horn_or_breve_w(ch, modified, lock_action) {
                 return;
             }
             // Standalone w (chưa có nguyên âm nào hợp lệ để gắn móc/trăng) → 'ư' (hoặc literal nếu đã có coda).
@@ -460,7 +623,7 @@ impl Engine {
 
         // 6. Phím 'a', 'e', 'o': dấu mũ (aa→â, ee→ê, oo→ô, a→â từ ă, o→ô từ ơ).
         if matches!(lower, 'a' | 'e' | 'o') {
-            if self.apply_circumflex(lower, ch, was_standalone_w, modified, force_lock) {
+            if self.apply_circumflex(lower, ch, was_standalone_w, modified, lock_action) {
                 return;
             }
             self.word.chars.push(StyledChar::plain(ch));
@@ -475,14 +638,14 @@ impl Engine {
         self.word.last_shape_key = None;
     }
 
-    fn process_vni_char(&mut self, ch: char, modified: &mut bool, force_lock: &mut bool) {
+    fn process_vni_char(&mut self, ch: char, modified: &mut bool, lock_action: &mut LockAction) {
         // 1..5: dấu thanh
         if let Some(tone) = vni_tone(ch) {
-            if self.apply_tone(tone, ch, modified, force_lock) {
+            if self.apply_tone(tone, ch, modified, lock_action) {
                 return;
             }
-            // Không có nguyên âm → không biến đổi, đánh dấu raw_locked để số giữ nguyên (vd: v1, mp3, f1).
-            *force_lock = true;
+            // Không có nguyên âm → giữ nguyên phần đã render, nối số và khóa từ (vd: v1, mp3, f1, d91).
+            *lock_action = LockAction::AppendLiteralAndLock;
             return;
         }
 
@@ -494,57 +657,61 @@ impl Engine {
                         .rev()
                         .find(|&i| matches!(self.word.chars[i].base, 'a' | 'e' | 'o'))
                     {
-                        let target = &mut self.word.chars[pos];
-                        if target.shape == Shape::Circumflex {
+                        if self.word.chars[pos].shape == Shape::Circumflex {
                             // Undo: a66 -> a6
-                            target.shape = Shape::None;
-                            self.undo_last_raw_shape_key('6');
-                            *force_lock = true;
+                            self.word.chars[pos].shape = Shape::None;
+                            if !self.undo_last_raw_shape_key('6') {
+                                self.rebuild_raw_with_key(ch);
+                            }
+                            *lock_action = LockAction::RestoreRaw;
                             return;
                         }
-                        target.shape = Shape::Circumflex;
+                        self.word.chars[pos].shape = Shape::Circumflex;
                         self.word.last_shape_key = Some('6');
                         self.word.last_tone_key = None;
                         *modified = true;
                         return;
                     }
                 }
-                *force_lock = true;
+                *lock_action = LockAction::AppendLiteralAndLock;
             }
             '7' => {
                 // Horn trên o/u (hỗ trợ uo7 → ươ/uơ, ua7 → ưa, uu7 → ưu).
-                if self.apply_horn_vni(modified, force_lock) {
+                if self.apply_horn_vni(ch, modified, lock_action) {
                     return;
                 }
-                *force_lock = true;
+                *lock_action = LockAction::AppendLiteralAndLock;
             }
             '8' => {
                 // Breve trên a.
                 if let Some((start, end)) = vowel_span(&self.word.chars) {
                     if let Some(pos) = (start..end).rev().find(|&i| self.word.chars[i].base == 'a') {
-                        let target = &mut self.word.chars[pos];
-                        if target.shape == Shape::Breve {
-                            target.shape = Shape::None;
-                            self.undo_last_raw_shape_key('8');
-                            *force_lock = true;
+                        if self.word.chars[pos].shape == Shape::Breve {
+                            self.word.chars[pos].shape = Shape::None;
+                            if !self.undo_last_raw_shape_key('8') {
+                                self.rebuild_raw_with_key(ch);
+                            }
+                            *lock_action = LockAction::RestoreRaw;
                             return;
                         }
-                        target.shape = Shape::Breve;
+                        self.word.chars[pos].shape = Shape::Breve;
                         self.word.last_shape_key = Some('8');
                         self.word.last_tone_key = None;
                         *modified = true;
                         return;
                     }
                 }
-                *force_lock = true;
+                *lock_action = LockAction::AppendLiteralAndLock;
             }
             '9' => {
                 // Stroke trên d ở đầu từ (d9 hoặc d...9 tự do).
                 if !self.word.chars.is_empty() && self.word.chars[0].base == 'd' {
                     if self.word.chars[0].shape == Shape::Stroke {
                         self.word.chars[0].shape = Shape::None;
-                        self.undo_last_raw_shape_key('9');
-                        *force_lock = true;
+                        if !self.undo_last_raw_shape_key('9') {
+                            self.rebuild_raw_with_key(ch);
+                        }
+                        *lock_action = LockAction::RestoreRaw;
                         return;
                     }
                     self.word.chars[0].shape = Shape::Stroke;
@@ -553,7 +720,7 @@ impl Engine {
                     *modified = true;
                     return;
                 }
-                *force_lock = true;
+                *lock_action = LockAction::AppendLiteralAndLock;
             }
             _ => {
                 self.word.chars.push(StyledChar::plain(ch));
@@ -568,7 +735,7 @@ impl Engine {
         tone: Tone,
         key: char,
         modified: &mut bool,
-        force_lock: &mut bool,
+        lock_action: &mut LockAction,
     ) -> bool {
         let Some((start, end)) = vowel_span(&self.word.chars) else {
             return false;
@@ -580,12 +747,15 @@ impl Engine {
         if self.word.tone == tone {
             self.word.tone = Tone::None;
             // Raw đang chứa cả 2 phím dấu (vd "ass" hoặc "a11"), bỏ 1 phím dấu trước đó để còn đúng "as" / "a1".
-            self.remove_one_prior_key(key);
-            *force_lock = true;
+            // Nếu không tìm thấy (do vừa backspace xong khiến raw là chuỗi Unicode đã gộp), dựng lại từ chars đã gỡ dấu.
+            if !self.remove_one_prior_key(key) {
+                self.rebuild_raw_with_key(key);
+            }
+            *lock_action = LockAction::RestoreRaw;
             return true;
         }
         self.word.tone = tone;
-        self.word.last_tone_key = Some(key);
+        self.word.last_tone_key = Some(key.to_ascii_lowercase());
         self.word.last_shape_key = None;
         *modified = true;
         true
@@ -595,7 +765,7 @@ impl Engine {
         &mut self,
         ch: char,
         modified: &mut bool,
-        force_lock: &mut bool,
+        lock_action: &mut LockAction,
     ) -> bool {
         if self.word.chars.is_empty() || self.word.chars[0].base != 'd' {
             return false;
@@ -603,8 +773,10 @@ impl Engine {
         if self.word.chars[0].shape == Shape::Stroke {
             // Undo: ddd -> dd, dadd -> dad
             self.word.chars[0].shape = Shape::None;
-            self.remove_one_prior_key(ch);
-            *force_lock = true;
+            if !self.remove_one_prior_key(ch) {
+                self.rebuild_raw_with_key(ch);
+            }
+            *lock_action = LockAction::RestoreRaw;
             return true;
         }
         self.word.chars[0].shape = Shape::Stroke;
@@ -620,7 +792,7 @@ impl Engine {
         ch: char,
         was_standalone_w: bool,
         modified: &mut bool,
-        force_lock: &mut bool,
+        lock_action: &mut LockAction,
     ) -> bool {
         // Khi gõ `wa` (w vừa thành ư), `a` được nối bình thường thành `ưa`, không tạo circumflex.
         if was_standalone_w {
@@ -644,17 +816,18 @@ impl Engine {
             return false;
         }
         // Tránh biến đổi nếu có nguyên âm khác nằm chen? Vẫn cho phép như `tuan`+`a`→`tuân`, `viet`+`e`→`viêt`, `duoc`+`o`→`duôc`, `reset`→`rết` (đúng UniKey).
-        let target = &mut self.word.chars[pos];
-        if target.shape == Shape::Circumflex {
+        if self.word.chars[pos].shape == Shape::Circumflex {
             // Undo: aaa -> aa, eee -> ee, ooo -> oo
-            target.shape = Shape::None;
-            self.remove_one_prior_key(ch);
-            *force_lock = true;
+            self.word.chars[pos].shape = Shape::None;
+            if !self.remove_one_prior_key(ch) {
+                self.rebuild_raw_with_key(ch);
+            }
+            *lock_action = LockAction::RestoreRaw;
             return true;
         }
         // Không tự ý đặt circumflex lên chữ 'o' thứ hai trong 'uơ' chưa hoàn chỉnh nếu không cần;
         // còn `aw` + `a` -> `â`, `ow` + `o` -> `ô` hoạt động đúng!
-        target.shape = Shape::Circumflex;
+        self.word.chars[pos].shape = Shape::Circumflex;
         self.word.last_shape_key = Some(lower);
         self.word.last_tone_key = None;
         *modified = true;
@@ -663,9 +836,9 @@ impl Engine {
 
     fn apply_horn_or_breve_w(
         &mut self,
-        _ch: char,
+        ch: char,
         modified: &mut bool,
-        force_lock: &mut bool,
+        lock_action: &mut LockAction,
     ) -> bool {
         let Some((start, end)) = vowel_span(&self.word.chars) else {
             return false;
@@ -687,16 +860,20 @@ impl Engine {
                 // Undo uwoww -> uwow
                 self.word.chars[start].shape = Shape::None;
                 self.word.chars[start + 1].shape = Shape::None;
-                self.remove_one_prior_key('w');
-                *force_lock = true;
+                if !self.remove_one_prior_key(ch) {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
             if u_shape == Shape::None && o_shape == Shape::Horn {
                 if self.word.last_shape_key == Some('w') {
                     // Undo uoww -> uow
                     self.word.chars[start + 1].shape = Shape::None;
-                    self.remove_one_prior_key('w');
-                    *force_lock = true;
+                    if !self.remove_one_prior_key(ch) {
+                        self.rebuild_raw_with_key(ch);
+                    }
+                    *lock_action = LockAction::RestoreRaw;
                     return true;
                 }
                 self.word.chars[start].shape = Shape::Horn;
@@ -726,8 +903,10 @@ impl Engine {
         {
             if self.word.chars[start].shape == Shape::Horn {
                 self.word.chars[start].shape = Shape::None;
-                self.remove_one_prior_key('w');
-                *force_lock = true;
+                if !self.remove_one_prior_key(ch) {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
             self.word.chars[start].shape = Shape::Horn;
@@ -745,8 +924,10 @@ impl Engine {
         {
             if self.word.chars[start].shape == Shape::Horn {
                 self.word.chars[start].shape = Shape::None;
-                self.remove_one_prior_key('w');
-                *force_lock = true;
+                if !self.remove_one_prior_key(ch) {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
             self.word.chars[start].shape = Shape::Horn;
@@ -761,20 +942,21 @@ impl Engine {
             .rev()
             .find(|&i| matches!(self.word.chars[i].base, 'a' | 'o' | 'u'))
         {
-            let target = &mut self.word.chars[pos];
-            let new_shape = if target.base == 'a' {
+            let new_shape = if self.word.chars[pos].base == 'a' {
                 Shape::Breve
             } else {
                 Shape::Horn
             };
-            if target.shape == new_shape {
+            if self.word.chars[pos].shape == new_shape {
                 // Undo: aww -> aw, oww -> ow, uww -> uw
-                target.shape = Shape::None;
-                self.remove_one_prior_key('w');
-                *force_lock = true;
+                self.word.chars[pos].shape = Shape::None;
+                if !self.remove_one_prior_key(ch) {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
-            target.shape = new_shape;
+            self.word.chars[pos].shape = new_shape;
             self.word.last_shape_key = Some('w');
             self.word.last_tone_key = None;
             *modified = true;
@@ -784,7 +966,7 @@ impl Engine {
         false
     }
 
-    fn apply_horn_vni(&mut self, modified: &mut bool, force_lock: &mut bool) -> bool {
+    fn apply_horn_vni(&mut self, ch: char, modified: &mut bool, lock_action: &mut LockAction) -> bool {
         let Some((start, end)) = vowel_span(&self.word.chars) else {
             return false;
         };
@@ -804,8 +986,10 @@ impl Engine {
             if u_shape == Shape::Horn && o_shape == Shape::Horn {
                 self.word.chars[start].shape = Shape::None;
                 self.word.chars[start + 1].shape = Shape::None;
-                self.undo_last_raw_shape_key('7');
-                *force_lock = true;
+                if !self.undo_last_raw_shape_key('7') {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
             if u_shape == Shape::None && o_shape == Shape::Horn {
@@ -813,8 +997,10 @@ impl Engine {
                 // hoặc nâng `u` -> `ươ` nếu không phải gõ lặp ngay.
                 if self.word.last_shape_key == Some('7') {
                     self.word.chars[start + 1].shape = Shape::None;
-                    self.undo_last_raw_shape_key('7');
-                    *force_lock = true;
+                    if !self.undo_last_raw_shape_key('7') {
+                        self.rebuild_raw_with_key(ch);
+                    }
+                    *lock_action = LockAction::RestoreRaw;
                     return true;
                 }
                 self.word.chars[start].shape = Shape::Horn;
@@ -843,8 +1029,10 @@ impl Engine {
         {
             if self.word.chars[start].shape == Shape::Horn {
                 self.word.chars[start].shape = Shape::None;
-                self.undo_last_raw_shape_key('7');
-                *force_lock = true;
+                if !self.undo_last_raw_shape_key('7') {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
             self.word.chars[start].shape = Shape::Horn;
@@ -862,8 +1050,10 @@ impl Engine {
         {
             if self.word.chars[start].shape == Shape::Horn {
                 self.word.chars[start].shape = Shape::None;
-                self.undo_last_raw_shape_key('7');
-                *force_lock = true;
+                if !self.undo_last_raw_shape_key('7') {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
             self.word.chars[start].shape = Shape::Horn;
@@ -878,14 +1068,15 @@ impl Engine {
             .rev()
             .find(|&i| matches!(self.word.chars[i].base, 'o' | 'u'))
         {
-            let target = &mut self.word.chars[pos];
-            if target.shape == Shape::Horn {
-                target.shape = Shape::None;
-                self.undo_last_raw_shape_key('7');
-                *force_lock = true;
+            if self.word.chars[pos].shape == Shape::Horn {
+                self.word.chars[pos].shape = Shape::None;
+                if !self.undo_last_raw_shape_key('7') {
+                    self.rebuild_raw_with_key(ch);
+                }
+                *lock_action = LockAction::RestoreRaw;
                 return true;
             }
-            target.shape = Shape::Horn;
+            self.word.chars[pos].shape = Shape::Horn;
             self.word.last_shape_key = Some('7');
             self.word.last_tone_key = None;
             *modified = true;
@@ -923,16 +1114,16 @@ impl Engine {
     }
 
     /// Khi undo phím lặp (vd raw = "chao" + 'f' + 'f' = "chaoff"), bỏ đúng 1 phím trước đó
-    /// (để lại "chaof") và giữ nguyên phím vừa nhấn ở cuối.
-    fn remove_one_prior_key(&mut self, key: char) {
+    /// (để lại "chaof") và giữ nguyên phím vừa nhấn ở cuối. Trả về `true` nếu tìm thấy và đã xóa.
+    fn remove_one_prior_key(&mut self, key: char) -> bool {
         let lower_key = key.to_ascii_lowercase();
         let len = self.word.raw.len();
         if len < 2 {
-            return;
+            return false;
         }
         // Loại tạm ký tự vừa thêm ở cuối.
         let last = self.word.raw.pop().unwrap();
-        if let Some(pos) = self
+        let found = if let Some(pos) = self
             .word
             .raw
             .char_indices()
@@ -941,14 +1132,57 @@ impl Engine {
             .map(|(i, _)| i)
         {
             self.word.raw.remove(pos);
-        }
+            true
+        } else {
+            false
+        };
         self.word.raw.push(last);
+        found
+    }
+
+    /// Dựng lại `raw` từ trạng thái `chars`/`tone` đã gỡ dấu + phím trigger vừa nhấn
+    /// (dùng khi undo ngay sau `backspace()`, lúc `raw` đã bị đồng bộ thành chuỗi Unicode gộp).
+    fn rebuild_raw_with_key(&mut self, key: char) {
+        let mut rebuilt = render_word(&self.word.chars, self.word.tone, self.old_tone_style);
+        rebuilt.push(key);
+        self.word.raw = rebuilt;
     }
 
     /// VNI undo (vd raw = "a66" -> bỏ '6' trước để còn "a6").
-    fn undo_last_raw_shape_key(&mut self, digit: char) {
-        self.remove_one_prior_key(digit);
+    fn undo_last_raw_shape_key(&mut self, digit: char) -> bool {
+        self.remove_one_prior_key(digit)
     }
+}
+
+fn is_token_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || {
+        let (sc, t) = decompose_char(ch);
+        sc.shape != Shape::None || t != Tone::None
+    }
+}
+
+fn try_decompose_vn_word(s: &str) -> Option<(Vec<StyledChar>, Tone, bool)> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut chars = Vec::with_capacity(s.chars().count());
+    let mut tone = Tone::None;
+    let mut had_transform = false;
+    for ch in s.chars() {
+        let (sc, t) = decompose_char(ch);
+        let is_vn_letter = ch.is_ascii_alphabetic() || sc.shape != Shape::None || t != Tone::None;
+        if !is_vn_letter {
+            return None;
+        }
+        if sc.shape != Shape::None || t != Tone::None {
+            had_transform = true;
+        }
+        if t != Tone::None {
+            tone = t;
+        }
+        chars.push(sc);
+    }
+    Some((chars, tone, had_transform))
 }
 
 fn telex_tone(lower: char) -> Option<Tone> {
@@ -1055,8 +1289,8 @@ fn is_valid_onset(onset: &str, has_stroke_d: bool) -> bool {
     )
 }
 
-/// Kiểm tra vị trí đặt dấu thanh theo quy tắc kiểu mới.
-fn tone_target_index(chars: &[StyledChar]) -> Option<usize> {
+/// Kiểm tra vị trí đặt dấu thanh theo quy tắc kiểu mới hoặc kiểu cũ (`hòa`, `khỏe`, `thủy`).
+fn tone_target_index(chars: &[StyledChar], old_tone_style: bool) -> Option<usize> {
     let (start, end) = vowel_span(chars)?;
     let len = end - start;
     if len == 0 {
@@ -1098,9 +1332,9 @@ fn tone_target_index(chars: &[StyledChar]) -> Option<usize> {
         return Some(start + 1);
     }
 
-    // 5. Vần mở 2 nguyên âm: oa, oe, uy -> nguyên âm thứ 2 (kiểu mới).
+    // 5. Vần mở 2 nguyên âm: oa, oe, uy -> nguyên âm thứ 2 (kiểu mới) hoặc nguyên âm đầu (kiểu cũ: hòa, khỏe, thủy).
     let pair = (chars[start].base, chars[start + 1].base);
-    if matches!(pair, ('o', 'a') | ('o', 'e') | ('u', 'y')) {
+    if !old_tone_style && matches!(pair, ('o', 'a') | ('o', 'e') | ('u', 'y')) {
         return Some(start + 1);
     }
 
@@ -1108,11 +1342,11 @@ fn tone_target_index(chars: &[StyledChar]) -> Option<usize> {
     Some(start)
 }
 
-fn render_word(chars: &[StyledChar], tone: Tone) -> String {
+fn render_word(chars: &[StyledChar], tone: Tone, old_tone_style: bool) -> String {
     let tone_idx = if tone == Tone::None {
         None
     } else {
-        tone_target_index(chars)
+        tone_target_index(chars, old_tone_style)
     };
     chars
         .iter()
@@ -1177,17 +1411,17 @@ fn is_valid_rime(nucleus: &str, coda: &str) -> bool {
             | "ua" | "uâ" | "ue" | "uê" | "ui" | "uo" | "uô" | "uơ" | "uu" | "uy" | "uya" | "uye" | "uyê" | "uyu"
             | "ưa" | "ưo" | "ươ" | "ưu"
             | "ye" | "yê"
-            // Ba mở (gồm tiền tố đang gõ ieu, yeu, uay, uoi, uou)
+            // Ba mở (gồm tiền tố đang gõ ieu, yeu, uay, uoi, uou, ưoi, ưou)
             | "ieu" | "iêu" | "yeu" | "yêu"
             | "oai" | "oao" | "oay" | "oeo"
-            | "uay" | "uây" | "uoi" | "uôi" | "uou" | "ươi" | "ươu"
+            | "uay" | "uây" | "uoi" | "uôi" | "uou" | "ưoi" | "ươi" | "ưou" | "ươu"
         );
     }
 
     match nucleus {
         "a" => matches!(coda, "c" | "ch" | "m" | "n" | "ng" | "nh" | "p" | "t"),
         "ă" | "â" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
-        "e" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
+        "e" => matches!(coda, "c" | "ch" | "m" | "n" | "ng" | "nh" | "p" | "t"),
         "ê" | "i" => matches!(coda, "c" | "ch" | "m" | "n" | "nh" | "p" | "t"),
         "y" => matches!(coda, "n" | "nh" | "t"),
         "o" | "ô" | "u" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
@@ -1265,7 +1499,10 @@ fn is_valid_syllable_commit(chars: &[StyledChar], tone: Tone) -> bool {
     };
     let nucleus: String = chars[v_start..v_end].iter().map(|&c| vowel_key(c)).collect();
     let coda: String = chars[v_end..].iter().map(|c| c.base).collect();
-    if coda.is_empty() && matches!(nucleus.as_str(), "ue" | "ưo" | "uu") {
+    if coda.is_empty() && matches!(nucleus.as_str(), "ue" | "ưo" | "uu" | "ưoi" | "ưou") {
+        return false;
+    }
+    if nucleus == "e" && matches!(coda.as_str(), "ch" | "nh") {
         return false;
     }
     if matches!(coda.as_str(), "c" | "ch" | "p" | "t") {

@@ -30,8 +30,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const TRAY_HOST_CLASS: &str = "VniCrabTrayHostClass";
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMRESUMESUSPEND: WPARAM = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: WPARAM = 0x0012;
 
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static EVENT_RX: RefCell<Option<Receiver<AppEvent>>> = const { RefCell::new(None) };
@@ -44,10 +48,20 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 fn dispatch_app_event(ev: AppEvent) {
     match ev {
         AppEvent::ToggleEnabled => {
-            ui::with_controller(|c| c.handle_toggle_enabled());
+            let now_enabled = ui::with_controller(|c| {
+                c.handle_toggle_enabled();
+                c.enabled()
+            })
+            .unwrap_or(false);
+            if now_enabled {
+                hook::request_rehook(HOOK_THREAD_ID.load(Ordering::Relaxed));
+            }
         }
         AppEvent::EnabledChanged(val) => {
             ui::with_controller(|c| c.handle_enabled_changed(val));
+        }
+        AppEvent::DevAppPausedChanged(paused) => {
+            ui::with_controller(|c| c.handle_dev_app_paused(paused));
         }
         AppEvent::SetMode(mode) => {
             ui::with_controller(|c| c.handle_set_mode(mode));
@@ -89,11 +103,18 @@ unsafe extern "system" fn tray_host_wnd_proc(
 ) -> LRESULT {
     let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
     if tb_msg != 0 && msg == tb_msg {
-        ui::with_controller(|c| c.tray().restore(c.enabled(), c.mode()));
+        ui::with_controller(|c| c.tray().restore(c.enabled(), c.mode(), c.dev_paused()));
+        hook::request_rehook(HOOK_THREAD_ID.load(Ordering::Relaxed));
         return 0;
     }
 
     match msg {
+        WM_POWERBROADCAST => {
+            if wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND {
+                hook::request_rehook(HOOK_THREAD_ID.load(Ordering::Relaxed));
+            }
+            0
+        }
         WM_APP_EVENT => {
             drain_events();
             0
@@ -189,6 +210,7 @@ fn main() {
     ui::init_controller(state.clone(), tray);
 
     let hook_handle = hook::spawn_hook_thread(state.clone(), instance_guard.show_event_handle());
+    HOOK_THREAD_ID.store(hook_handle.thread_id(), Ordering::Relaxed);
 
     if start_minimized {
         ui::trim_working_set();
