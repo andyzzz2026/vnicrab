@@ -15,13 +15,17 @@
 </p>
 
 <p>
-  <a href="https://github.com/andyzzz2026/vnicrab/releases/latest/download/vnicrab.exe">
-    <img src="https://img.shields.io/badge/T%E1%BA%A3i%20xu%E1%BB%91ng-VniCrab%20(.exe)%20cho%20Windows-22B8E6?style=for-the-badge&logo=windows&logoColor=white" alt="Tải xuống VniCrab cho Windows (.exe)" />
+  <a href="https://github.com/andyzzz2026/vnicrab/releases/latest/download/vnicrab-setup.exe">
+    <img src="https://img.shields.io/badge/T%E1%BA%A3i%20b%E1%BA%A3n%20c%C3%A0i%20%C4%91%E1%BA%B7t-vnicrab--setup.exe-22B8E6?style=for-the-badge&logo=windows&logoColor=white" alt="Tải bản cài đặt vnicrab-setup.exe cho Windows" />
+  </a>
+  &nbsp;&nbsp;
+  <a href="https://github.com/andyzzz2026/vnicrab/releases/latest/download/vnicrab-portable.exe">
+    <img src="https://img.shields.io/badge/T%E1%BA%A3i%20b%E1%BA%A3n%20Portable-vnicrab--portable.exe-2ECC71?style=for-the-badge&logo=windows&logoColor=white" alt="Tải bản Portable vnicrab-portable.exe cho Windows" />
   </a>
 </p>
 
 <p>
-  <sub>Portable — chạy trực tiếp không cần cài đặt • <a href="https://github.com/andyzzz2026/vnicrab/releases">Xem tất cả bản phát hành (Releases)</a></sub>
+  <sub>Bản Cài đặt có trình hướng dẫn từng bước (hỗ trợ cài không cần quyền Admin hoặc All Users) • Bản Portable chỉ 1 file <code>.exe</code> chạy ngay • <a href="https://github.com/andyzzz2026/vnicrab/releases">Xem tất cả bản phát hành (Releases)</a></sub>
 </p>
 
 </div>
@@ -90,7 +94,9 @@ Get-Process -Name vnicrab, UniKeyNT |
 
 ## Hướng dẫn sử dụng nhanh
 
-1. Tải file `vnicrab.exe` bằng nút **[Tải xuống](https://github.com/andyzzz2026/vnicrab/releases/latest/download/vnicrab.exe)** ở đầu trang và mở trực tiếp (không cần cài đặt).
+1. Chọn một trong hai phiên bản ở đầu trang:
+   - **Bản Cài đặt ([`vnicrab-setup.exe`](https://github.com/andyzzz2026/vnicrab/releases/latest/download/vnicrab-setup.exe))**: Mở trình hướng dẫn cài đặt từng bước (chọn thư mục, tạo shortcut Start Menu / Desktop, tùy chọn khởi động cùng Windows và hỗ trợ gỡ cài đặt trong Windows Settings). Mặc định cài cho người dùng hiện tại (không cần quyền Admin), có tùy chọn cài cho *All Users*.
+   - **Bản Portable ([`vnicrab-portable.exe`](https://github.com/andyzzz2026/vnicrab/releases/latest/download/vnicrab-portable.exe))**: Tải 1 file `.exe` duy nhất và mở chạy trực tiếp, không cần cài đặt.
 2. Nhấn phím tắt mặc định **`Alt + Z`** (có thể thay đổi trong cửa sổ cài đặt) hoặc **click chuột trái** vào biểu tượng càng cua dưới System Tray để bật/tắt tiếng Việt.
 3. **Click chuột phải** vào biểu tượng System Tray để chuyển nhanh giữa `Telex` / `VNI`, mở cửa sổ cài đặt hoặc thoát chương trình.
 4. Cấu hình của người dùng được tự động lưu tại:
@@ -165,6 +171,22 @@ Sau khi biên dịch hoàn tất, file thực thi nằm tại `target\release\vn
 .\target\release\vnicrab.exe --minimized
 ```
 
+### Đóng gói cả 2 bản phát hành (Portable + Installer)
+
+Để tự tạo cả hai file `dist\vnicrab-portable.exe` và `dist\vnicrab-setup.exe`, cài thêm **Inno Setup 6**:
+
+```powershell
+winget install --id JRSoftware.InnoSetup --exact
+```
+
+Sau đó chạy script đóng gói:
+
+```powershell
+.\scripts\build-release.ps1
+```
+
+Script sẽ tự động đọc phiên bản từ `Cargo.toml`, biên dịch bản Release, sao chép bản Portable và đóng gói bộ cài đặt Wizard bằng Inno Setup 6, đồng thời in dung lượng và mã hash SHA-256 của cả hai file trong thư mục `dist\`.
+
 ---
 
 ## Cấu trúc mã nguồn
@@ -180,4 +202,6 @@ Sau khi biên dịch hoàn tất, file thực thi nằm tại `target\release\vn
 | `src/startup.rs` | Đọc/ghi khóa Registry `HKCU\...\Run` cho tính năng khởi động cùng Windows. |
 | `src/icons.rs` | Nhúng dữ liệu RGBA cho icon ứng dụng và icon khay hệ thống. |
 | `build.rs` & `assets/` | Script tìm `rc.exe`, biên dịch `assets/vnicrab.rc` và nhúng `assets/vnicrab.ico` vào binary. |
+| `installer/vnicrab.iss` | Script Inno Setup 6 đóng gói bộ cài đặt Windows Wizard từng bước (`vnicrab-setup.exe`). |
+| `scripts/build-release.ps1` | Script PowerShell tự động build và đóng gói cả 2 bản Portable & Installer kèm mã SHA-256. |
 | `tests/vietnamese_ime.rs` | Bộ integration test kiểm tra logic gõ tiếng Việt. |
