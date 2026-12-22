@@ -1273,3 +1273,143 @@ fn group20_old_tone_style_setting() {
     assert_eq!(eval_with_style(InputMode::Vni, false, "khoe3"), "khoẻ");
     assert_eq!(eval_with_style(InputMode::Vni, false, "thuy3"), "thuỷ");
 }
+
+#[test]
+fn group21_ui_horn_eu_uop_oong_quych_and_onset_compat() {
+    // 1. Vần `ưi` (gửi, ngửi, chửi, cửi, hửi) với mọi thứ tự phím (VNI & Telex)
+    assert_cases(
+        InputMode::Vni,
+        &[
+            ("gui73", "gửi"),
+            ("gui37", "gửi"),
+            ("gu73i", "gửi"),
+            ("gu37i", "gửi"),
+            ("gu7i3", "gửi"),
+            ("gu3i7", "gửi"),
+            ("ngui73", "ngửi"),
+            ("ngu73i", "ngửi"),
+            ("chui73", "chửi"),
+            ("chu37i", "chửi"),
+            ("cui73", "cửi"),
+            ("hui73", "hửi"),
+            ("gui77", "gui7"),
+        ],
+    );
+    assert_cases(
+        InputMode::Telex,
+        &[
+            ("guiwr", "gửi"),
+            ("guirw", "gửi"),
+            ("guwri", "gửi"),
+            ("gurwi", "gửi"),
+            ("guwir", "gửi"),
+            ("guriw", "gửi"),
+            ("nguiwr", "ngửi"),
+            ("nguwri", "ngửi"),
+            ("chuiwr", "chửi"),
+            ("churwi", "chửi"),
+            ("cuiwr", "cửi"),
+            ("huiwr", "hửi"),
+            ("guiww", "guiw"),
+        ],
+    );
+
+    // 2. Vần `êu` gõ tự do (gõ `u` trước `6`/`e`) + khôi phục `eu` chưa hoàn chỉnh lúc commit
+    assert_cases(
+        InputMode::Vni,
+        &[
+            ("keu6", "kêu"),
+            ("neu6", "nêu"),
+            ("treu6", "trêu"),
+            ("reu6", "rêu"),
+            ("d9eu62", "đều"),
+            ("d9eu26", "đều"),
+            ("leu62", "lều"),
+            ("meu61", "mếu"),
+            ("pheu64", "phễu"),
+            ("d9eu", "d9eu"),
+        ],
+    );
+    assert_cases(
+        InputMode::Telex,
+        &[
+            ("keue", "kêu"),
+            ("neue", "nêu"),
+            ("treue", "trêu"),
+            ("reue", "rêu"),
+            ("ddeuef", "đều"),
+            ("ddeufe", "đều"),
+            ("leuef", "lều"),
+            ("meues", "mếu"),
+            ("pheuex", "phễu"),
+            ("ddeu", "ddeu"),
+        ],
+    );
+
+    // 3. Vần `ươp` gõ tự do (gõ `p` trước `7`/`w`)
+    assert_cases(
+        InputMode::Vni,
+        &[
+            ("cuop71", "cướp"),
+            ("cuop17", "cướp"),
+            ("muop71", "mướp"),
+            ("uop71", "ướp"),
+            ("nuop75", "nượp"),
+            ("nuop57", "nượp"),
+        ],
+    );
+    assert_cases(
+        InputMode::Telex,
+        &[
+            ("cuopws", "cướp"),
+            ("cuopsw", "cướp"),
+            ("muopws", "mướp"),
+            ("uopws", "ướp"),
+            ("nuopwj", "nượp"),
+            ("nuopjw", "nượp"),
+        ],
+    );
+
+    // 4. Vần `oong`, `oăp` và `qu` + `ych`
+    assert_cases(
+        InputMode::Vni,
+        &[
+            ("boong1", "boóng"),
+            ("xoong2", "xoòng"),
+            ("loong3", "loỏng"),
+            ("boon1", "boon1"),
+            ("ngoap85", "ngoặp"),
+            ("quych5", "quỵch"),
+            ("quych1", "quých"),
+        ],
+    );
+    assert_cases(
+        InputMode::Telex,
+        &[
+            ("ngoapwj", "ngoặp"),
+            ("ngoapjw", "ngoặp"),
+            ("quychj", "quỵch"),
+            ("quychs", "quých"),
+        ],
+    );
+
+    // 5. Tương thích phụ âm đầu `q` (chỉ đi với `u`) và `gi` (không đi với `i`/`y`)
+    assert_cases(
+        InputMode::Vni,
+        &[
+            ("qa1", "qa1"),
+            ("qu7", "qu7"),
+            ("gii1", "gii1"),
+            ("giy1", "giy1"),
+        ],
+    );
+    assert_cases(
+        InputMode::Telex,
+        &[
+            ("qas", "qas"),
+            ("quw", "quw"),
+            ("giis", "giis"),
+            ("giys", "giys"),
+        ],
+    );
+}

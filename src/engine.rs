@@ -1392,6 +1392,8 @@ fn is_valid_onset_vowel_compat(onset: &str, first_v: char) -> bool {
         "k" | "gh" | "ngh" => matches!(first_v, 'e' | 'ê' | 'i' | 'y'),
         "c" | "ng" => !matches!(first_v, 'e' | 'ê' | 'i' | 'y'),
         "g" => !matches!(first_v, 'e' | 'ê' | 'y'),
+        "gi" => !matches!(first_v, 'i' | 'y'),
+        "q" => first_v == 'u',
         "qu" => !matches!(first_v, 'u' | 'ư'),
         _ => true,
     }
@@ -1403,13 +1405,13 @@ fn is_valid_rime(nucleus: &str, coda: &str) -> bool {
             nucleus,
             // Đơn (gồm cả tiền tố đang gõ ă, â)
             "a" | "ă" | "â" | "e" | "ê" | "i" | "y" | "o" | "ô" | "ơ" | "u" | "ư"
-            // Đôi mở (gồm tiền tố đang gõ oă, uâ, uê, uơ, iê, yê, uô, ươ, ưo, uu, ie, ye, uo, oo, uyê)
+            // Đôi mở (gồm tiền tố đang gõ eu, oă, uâ, uê, uơ, iê, yê, uô, ươ, ưo, uu, ie, ye, uo, oo, uyê)
             | "ai" | "ao" | "au" | "ay" | "âu" | "ây"
-            | "eo" | "êu"
+            | "eo" | "eu" | "êu"
             | "ia" | "ie" | "iê" | "iu"
             | "oa" | "oă" | "oe" | "oi" | "ôi" | "ơi" | "oo"
             | "ua" | "uâ" | "ue" | "uê" | "ui" | "uo" | "uô" | "uơ" | "uu" | "uy" | "uya" | "uye" | "uyê" | "uyu"
-            | "ưa" | "ưo" | "ươ" | "ưu"
+            | "ưa" | "ưi" | "ưo" | "ươ" | "ưu"
             | "ye" | "yê"
             // Ba mở (gồm tiền tố đang gõ ieu, yeu, uay, uoi, uou, ưoi, ưou)
             | "ieu" | "iêu" | "yeu" | "yêu"
@@ -1423,12 +1425,12 @@ fn is_valid_rime(nucleus: &str, coda: &str) -> bool {
         "ă" | "â" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
         "e" => matches!(coda, "c" | "ch" | "m" | "n" | "ng" | "nh" | "p" | "t"),
         "ê" | "i" => matches!(coda, "c" | "ch" | "m" | "n" | "nh" | "p" | "t"),
-        "y" => matches!(coda, "n" | "nh" | "t"),
+        "y" => matches!(coda, "c" | "ch" | "n" | "nh" | "p" | "t"),
         "o" | "ô" | "u" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
         "ơ" => matches!(coda, "c" | "m" | "n" | "p" | "t"),
         "ư" => matches!(coda, "c" | "m" | "n" | "ng" | "t"),
         "oa" => matches!(coda, "c" | "ch" | "m" | "n" | "ng" | "nh" | "p" | "t"),
-        "oă" => matches!(coda, "c" | "m" | "n" | "ng" | "t"),
+        "oă" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
         "oe" => matches!(coda, "n" | "t"),
         "ua" | "uâ" => matches!(coda, "n" | "ng" | "t"),
         "ue" | "uê" => matches!(coda, "c" | "ch" | "n" | "nh" | "t"),
@@ -1436,9 +1438,9 @@ fn is_valid_rime(nucleus: &str, coda: &str) -> bool {
         "uyê" | "uye" => matches!(coda, "n" | "t"),
         "iê" | "ie" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
         "yê" | "ye" => matches!(coda, "m" | "n" | "ng" | "p" | "t"),
-        "uô" | "uo" => matches!(coda, "c" | "m" | "n" | "ng" | "t"),
-        "ươ" | "ưo" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
-        "oo" => matches!(coda, "c" | "ng"),
+        "uô" => matches!(coda, "c" | "m" | "n" | "ng" | "t"),
+        "uo" | "ươ" | "ưo" => matches!(coda, "c" | "m" | "n" | "ng" | "p" | "t"),
+        "oo" => matches!(coda, "c" | "n" | "ng"),
         _ => false,
     }
 }
@@ -1499,10 +1501,13 @@ fn is_valid_syllable_commit(chars: &[StyledChar], tone: Tone) -> bool {
     };
     let nucleus: String = chars[v_start..v_end].iter().map(|&c| vowel_key(c)).collect();
     let coda: String = chars[v_end..].iter().map(|c| c.base).collect();
-    if coda.is_empty() && matches!(nucleus.as_str(), "ue" | "ưo" | "uu" | "ưoi" | "ưou") {
+    if coda.is_empty() && matches!(nucleus.as_str(), "eu" | "ue" | "ưo" | "uu" | "ưoi" | "ưou") {
         return false;
     }
     if nucleus == "e" && matches!(coda.as_str(), "ch" | "nh") {
+        return false;
+    }
+    if nucleus == "oo" && coda == "n" {
         return false;
     }
     if matches!(coda.as_str(), "c" | "ch" | "p" | "t") {

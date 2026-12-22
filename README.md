@@ -84,7 +84,7 @@
 
 Số liệu được đo thực tế trên cùng một hệ thống (**Windows 11 Pro**, CPU **AMD Ryzen 7 PRO 5850U**) khi cả hai ứng dụng đều đang chạy nền ở System Tray (không mở cửa sổ cài đặt):
 
-| Tiêu chí | VniCrab `v0.1.0` | UniKeyNT `4.3.4.0` | Ghi chú / Chênh lệch |
+| Tiêu chí | VniCrab `v0.1.1` | UniKeyNT `4.3.4.0` | Ghi chú / Chênh lệch |
 | :--- | :---: | :---: | :--- |
 | **Dung lượng file `.exe`** | **377 KB** (`386,048 B`) | 1.21 MB (`1,272,216 B`) | Nhỏ gọn hơn **~3.3x** (~70%) |
 | **RAM (Working Set)** | **2.66 MB** | 13.93 MB | Nhẹ hơn **~5.2x** (~81% ít RAM hơn) |
