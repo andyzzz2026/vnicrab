@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetClientRect, GetSystemMetrics, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, KillTimer,
@@ -37,10 +38,14 @@ const ANIM_TIMER_ID: usize = 1;
 const ANIM_INTERVAL_MS: u32 = 10;
 const TOGGLE_ANIM_DURATION: Duration = Duration::from_millis(180);
 
-pub const WINDOW_TITLE: &str = "VN IME";
+pub const WINDOW_TITLE: &str = "Bộ gõ vnicrab";
+const APP_DISPLAY_NAME: &str = "vnicrab";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const BUILD_DATE: &str = env!("VNICRAB_BUILD_DATE");
+const WEBSITE_URL: &str = "https://github.com/andyzzz2026/vnicrab/";
 const SETTINGS_CLASS_NAME: &str = "VniCrabSettingsWindowClass";
 const LOGICAL_WIDTH: i32 = 400;
-const LOGICAL_HEIGHT: i32 = 472;
+const LOGICAL_HEIGHT: i32 = 516;
 
 // Bảng màu theo docs/ui-design-reference.png (Dark Cyan)
 const BG_WINDOW: [u8; 3] = [0x17, 0x1A, 0x21];
@@ -51,6 +56,7 @@ const ACCENT_CYAN: [u8; 3] = [0x22, 0xB8, 0xE6];
 const ACCENT_CYAN_SOFT: [u8; 4] = [0x22, 0xB8, 0xE6, 115]; // ~0.45 alpha
 const BG_BADGE_CYAN: [u8; 3] = [0x16, 0x30, 0x3D];
 const TEXT_BADGE_CYAN: u32 = rgb(0x38, 0xBD, 0xF8);
+const TEXT_MUTED: u32 = rgb(0x94, 0xA3, 0xB8);
 const BG_TOGGLER_OFF: [u8; 3] = [0x33, 0x3C, 0x4D];
 const COLOR_WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 const COLOR_TEXT_SECONDARY: [u8; 3] = [0xCB, 0xD5, 0xE1];
@@ -160,6 +166,7 @@ enum ControlId {
     ToggleDevApps,
     ToggleStartup,
     HideButton,
+    WebsiteLink,
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +205,9 @@ struct Layout {
     toggle_dev: RectF,
     toggle_startup: RectF,
     btn_hide: RectF,
+    footer_divider: RectF,
+    footer_info: RectF,
+    footer_link: RectF,
 }
 
 impl Layout {
@@ -264,9 +274,30 @@ impl Layout {
 
         let btn_hide = RectF {
             x: s(LOGICAL_WIDTH as f32 - pad - 64.0),
-            y: s(LOGICAL_HEIGHT as f32 - pad - 30.0),
+            y: s(418.0),
             w: s(64.0),
             h: s(30.0),
+        };
+
+        let footer_divider = RectF {
+            x: s(pad),
+            y: s(460.0),
+            w: s(card_w),
+            h: s(1.0),
+        };
+
+        let footer_info = RectF {
+            x: s(pad),
+            y: s(468.0),
+            w: s(card_w),
+            h: s(18.0),
+        };
+
+        let footer_link = RectF {
+            x: s(pad),
+            y: s(488.0),
+            w: s(card_w),
+            h: s(18.0),
         };
 
         Self {
@@ -297,6 +328,9 @@ impl Layout {
             toggle_dev: make_toggle(4),
             toggle_startup: make_toggle(5),
             btn_hide,
+            footer_divider,
+            footer_info,
+            footer_link,
         }
     }
 
@@ -317,6 +351,8 @@ impl Layout {
             Some(ControlId::ToggleStartup)
         } else if self.btn_hide.contains(px, py) {
             Some(ControlId::HideButton)
+        } else if self.footer_link.contains(px, py) {
+            Some(ControlId::WebsiteLink)
         } else {
             None
         }
@@ -330,6 +366,8 @@ struct FontSet {
     badge: HFONT,
     card: HFONT,
     button: HFONT,
+    footer: HFONT,
+    footer_link_hover: HFONT,
 }
 
 impl FontSet {
@@ -342,6 +380,8 @@ impl FontSet {
             badge: create_segoe_font((11.5 * scale).round() as i32, 600),
             card: create_segoe_font((14.0 * scale).round() as i32, 400),
             button: create_segoe_font((13.0 * scale).round() as i32, 500),
+            footer: create_segoe_font((11.5 * scale).round() as i32, 400),
+            footer_link_hover: create_segoe_font_ex((11.5 * scale).round() as i32, 400, true),
         }
     }
 }
@@ -349,7 +389,15 @@ impl FontSet {
 impl Drop for FontSet {
     fn drop(&mut self) {
         unsafe {
-            for f in [self.logo, self.title, self.badge, self.card, self.button] {
+            for f in [
+                self.logo,
+                self.title,
+                self.badge,
+                self.card,
+                self.button,
+                self.footer,
+                self.footer_link_hover,
+            ] {
                 if !f.is_null() {
                     DeleteObject(f);
                 }
@@ -359,6 +407,10 @@ impl Drop for FontSet {
 }
 
 fn create_segoe_font(height_px: i32, weight: i32) -> HFONT {
+    create_segoe_font_ex(height_px, weight, false)
+}
+
+fn create_segoe_font_ex(height_px: i32, weight: i32, underline: bool) -> HFONT {
     let face = to_wide_null("Segoe UI");
     unsafe {
         CreateFontW(
@@ -368,7 +420,7 @@ fn create_segoe_font(height_px: i32, weight: i32) -> HFONT {
             0,
             weight,
             0,
-            0,
+            if underline { 1 } else { 0 },
             0,
             DEFAULT_CHARSET as u32,
             OUT_DEFAULT_PRECIS as u32,
@@ -377,6 +429,21 @@ fn create_segoe_font(height_px: i32, weight: i32) -> HFONT {
             (DEFAULT_PITCH | FF_DONTCARE) as u32,
             face.as_ptr(),
         )
+    }
+}
+
+fn open_website(url: &str) {
+    let op = to_wide_null("open");
+    let target = to_wide_null(url);
+    unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOW,
+        );
     }
 }
 
@@ -809,6 +876,10 @@ impl UiController {
                 false
             }
             ControlId::HideButton => true,
+            ControlId::WebsiteLink => {
+                open_website(WEBSITE_URL);
+                false
+            }
         }
     }
 
@@ -963,6 +1034,9 @@ impl UiController {
                     Some((opaque(BORDER_BTN), 1.0 * scale)),
                 );
 
+                // 7b. Thanh ngăn vùng footer
+                canvas.draw_rounded_box(layout.footer_divider, 0.0, Some(BORDER_CARD), None);
+
                 // 8. Vẽ toàn bộ chữ bằng GDI ClearType Segoe UI
                 SetBkMode(mem_dc, TRANSPARENT as i32);
                 if let Some(ref fonts) = self.fonts {
@@ -970,7 +1044,7 @@ impl UiController {
                         mem_dc,
                         fonts.title,
                         TEXT_PRIMARY,
-                        "VN IME",
+                        APP_DISPLAY_NAME,
                         layout.title,
                         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                     );
@@ -1042,6 +1116,30 @@ impl UiController {
                         rgb_from(COLOR_TEXT_SECONDARY),
                         "Ẩn",
                         layout.btn_hide,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+
+                    let footer_info = format!("Phiên bản v{APP_VERSION}  •  Build {BUILD_DATE}");
+                    draw_text(
+                        mem_dc,
+                        fonts.footer,
+                        TEXT_MUTED,
+                        &footer_info,
+                        layout.footer_info,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+
+                    let link_font = if self.hovered == Some(ControlId::WebsiteLink) {
+                        fonts.footer_link_hover
+                    } else {
+                        fonts.footer
+                    };
+                    draw_text(
+                        mem_dc,
+                        link_font,
+                        TEXT_BADGE_CYAN,
+                        WEBSITE_URL,
+                        layout.footer_link,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
                 }
@@ -1407,5 +1505,21 @@ mod tests {
         assert!(!anim.step(rev_start + TOGGLE_ANIM_DURATION));
         assert_eq!(anim.current, 0.0);
         assert!(anim.start.is_none());
+    }
+
+    #[test]
+    fn branding_and_build_date_format() {
+        assert_eq!(WINDOW_TITLE, "Bộ gõ vnicrab");
+        assert_eq!(APP_DISPLAY_NAME, "vnicrab");
+        assert_eq!(WEBSITE_URL, "https://github.com/andyzzz2026/vnicrab/");
+        assert_eq!(BUILD_DATE.len(), 10);
+        let bytes = BUILD_DATE.as_bytes();
+        assert_eq!(bytes[4], b'-');
+        assert_eq!(bytes[7], b'-');
+        for (i, &b) in bytes.iter().enumerate() {
+            if i != 4 && i != 7 {
+                assert!(b.is_ascii_digit(), "invalid date char at index {i}: {BUILD_DATE}");
+            }
+        }
     }
 }

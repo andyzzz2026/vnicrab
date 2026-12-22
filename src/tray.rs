@@ -262,12 +262,35 @@ impl Drop for TrayController {
     }
 }
 
-fn format_tooltip(enabled: bool, mode: InputMode, dev_paused: bool) -> String {
-    if !enabled {
-        "VN IME — Tiếng Anh (E)".to_string()
-    } else if dev_paused {
-        "VN IME — Tạm tắt trong Terminal / IDE".to_string()
+fn format_tooltip(enabled: bool, _mode: InputMode, dev_paused: bool) -> String {
+    if enabled && !dev_paused {
+        "Bộ gõ vnicrab - bật".to_string()
     } else {
-        format!("VN IME — Tiếng Việt ({})", mode.label())
+        "Bộ gõ vnicrab - tắt".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_reflects_enabled_and_dev_paused_state() {
+        assert_eq!(
+            format_tooltip(true, InputMode::Telex, false),
+            "Bộ gõ vnicrab - bật"
+        );
+        assert_eq!(
+            format_tooltip(true, InputMode::Vni, false),
+            "Bộ gõ vnicrab - bật"
+        );
+        assert_eq!(
+            format_tooltip(false, InputMode::Telex, false),
+            "Bộ gõ vnicrab - tắt"
+        );
+        assert_eq!(
+            format_tooltip(true, InputMode::Telex, true),
+            "Bộ gõ vnicrab - tắt"
+        );
     }
 }
