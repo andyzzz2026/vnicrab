@@ -55,6 +55,31 @@
 
 ---
 
+## Giao diện
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" rowspan="2">
+        <img src="assets/screenshots/settings.png" alt="Giao diện cài đặt VniCrab" width="320" /><br />
+        <sub><strong>Cửa sổ cài đặt Dark Mode</strong></sub>
+      </td>
+      <td align="center">
+        <img src="assets/screenshots/tray-icon.png" alt="Biểu tượng càng cua dưới System Tray" width="210" /><br />
+        <sub><strong>Biểu tượng dưới System Tray</strong></sub>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <img src="assets/screenshots/tray-menu.png" alt="Menu chuột phải System Tray" width="220" /><br />
+        <sub><strong>Menu chuột phải chuyển nhanh Telex / VNI</strong></sub>
+      </td>
+    </tr>
+  </table>
+</div>
+
+---
+
 ## Benchmarks so sánh với UniKey
 
 Số liệu được đo thực tế trên cùng một hệ thống (**Windows 11 Pro**, CPU **AMD Ryzen 7 PRO 5850U**) khi cả hai ứng dụng đều đang chạy nền ở System Tray (không mở cửa sổ cài đặt):
