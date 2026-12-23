@@ -1,6 +1,6 @@
 [package]
 name = "vnicrab"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 
 [dependencies]
@@ -22,7 +22,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [profile.release]
-opt-level = "z"
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true

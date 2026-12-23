@@ -9,7 +9,7 @@
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Platform: Windows 10/11 (x64)" />
   <img src="https://img.shields.io/badge/Language-Rust%202024-DEA584?style=flat-square&logo=rust&logoColor=black" alt="Language: Rust 2024" />
-  <img src="https://img.shields.io/badge/Binary%20Size-~377%20KB-22B8E6?style=flat-square" alt="Binary Size: ~377 KB" />
+  <img src="https://img.shields.io/badge/Binary%20Size-~392%20KB-22B8E6?style=flat-square" alt="Binary Size: ~392 KB" />
   <img src="https://img.shields.io/badge/RAM-~2.7%20MB-2ECC71?style=flat-square" alt="RAM: ~2.7 MB" />
   <img src="https://img.shields.io/badge/Input%20Modes-Telex%20%7C%20VNI-E74C3C?style=flat-square" alt="Input Modes: Telex | VNI" />
 </p>
@@ -94,7 +94,7 @@ Số liệu được đo thực tế trên cùng một hệ thống (**Windows 1
 | **Tự động tắt trong IDE / Terminal** | **Có sẵn (8 app)** | Không | Không cần bấm tắt thủ công khi code |
 | **Kiến trúc & An toàn bộ nhớ** | **Rust + Win32 thuần** | C++ (Win32) | Memory-safe, lock-free hook |
 
-> **Lưu ý**: Mức RAM Working Set của VniCrab thấp nhờ chủ động gọi `SetProcessWorkingSetSize` khi ẩn cửa sổ xuống System Tray.
+> **Lưu ý**: Mức RAM Working Set của VniCrab thấp nhờ chủ động gọi `SetProcessWorkingSetSize` khi ẩn cửa sổ xuống System Tray. Bảng trên giữ nguyên số liệu đo trên `v0.1.1`; bản `v0.1.2` chuyển sang `opt-level = "s"` nên dung lượng thực thi là **391.5 KB** (`400,896 B`).
 
 ### Tự kiểm chứng trên máy của bạn
 
@@ -180,7 +180,7 @@ cd vnicrab
 # Chạy toàn bộ unit test và integration test
 cargo test
 
-# Biên dịch bản Release (đã tối ưu opt-level="z", LTO, strip, panic="abort")
+# Biên dịch bản Release (đã tối ưu opt-level="s", LTO, strip, panic="abort")
 cargo build --release
 ```
 
